@@ -38,7 +38,7 @@
      无迷雾时另要求 **同一条直走廊、中间无墙**（hasLineOfSight）且在 QTE_RANGE 格内
      → 先定住闪 1 秒「反击！」→ 再弹 QTE（两个方向键 + 1.8 秒
      倒计时）。按对 → 裂开消失；按错/超时/多按 → 变红加速到 2/3 速度追人，1.5 秒后
-     若仍在视野里可以再判。被撞掉一颗心，0.8 秒无敌帧，8 秒回一颗，三颗掉光即失败。
+     若仍在视野里可以再判。被撞掉一颗心，0.8 秒无敌帧，30 秒回一颗，三颗掉光即失败。
    · 宝物：只放在「岔路尽头」（开口邻居 == 1 的通路格），数量按边长阶梯 4 / 8 / 12，
      正负面标记预分配成 3:1（正面:负面）且负面至少 1 个，收集时才随机抽具体能力。
      外观 = 主人公同色方块 + 黄色泛光边；迷雾下和敌人/出口一样只画在 lit 里，
@@ -140,6 +140,8 @@
     ENEMY_CHEST_MIN_START: 8, // 宝物守卫离起点的路径距离下限：别一开局就撞上
     ENEMY_MIN_DIST: 12,       // 终点守卫与起点的路径距离下限：别一开局就撞上
     ENEMY_HIT_R: 0.55,        // 与主人公重叠判定（格）
+    ENEMY_RESPAWN_MS: 60000,  // 敌人死亡后多久复活（毫秒）
+    ENEMY_RESPAWN_SAFE_R: 5,  // 复活时玩家必须离出生点超过这个格数（切比雪夫），否则推迟
 
     // ---- QTE（对抗敌人） ----
     QTE_KEYS: 2,              // 需要按下的方向键数量（按顺序）
@@ -154,7 +156,7 @@
     // ---- 血量 ----
     HP_MAX: 3,                // 三颗心
     INVULN_MS: 800,           // 掉血后的无敌帧
-    REGEN_MS: 8000,           // 掉血起满这么久回一颗心
+    REGEN_MS: 30000,           // 掉血起满这么久回一颗心
 
     // ---- 音效 ----
     BEEP_VOL: 0.045,          // 基准音量（音量 100% 时的峰值）
@@ -266,7 +268,8 @@
 
   // ---- 敌人 / 血量 / QTE ----
   var ARROW = { up: '↑', right: '→', down: '↓', left: '←' };
-  var enemies = [];         // { x,y(浮点格坐标) tx,ty(目标格) dir, rage, qteLockUntil }
+  var enemies = [];         // 活着的敌人
+  var deadEnemies = [];     // 待复活的敌人：{ x, y, respawnAt }，x/y 是出生点
   var effects = [];         // 敌人裂开的碎片动画
   var qte = null;           // { e, seq, idx, t0, ms }
   var qteWarn = null;       // { e, t0, ms }：「反击！」提醒阶段，敌我同样定住
@@ -730,6 +733,7 @@
       }
       if (state === ST.PLAYING) {
         moveEnemies(dt);
+        tickRespawn(now);
         tickRegen(now);
         checkContact(now);                       // 可能直接判负
         if (state === ST.PLAYING) tryTriggerQte(now);
@@ -1090,6 +1094,7 @@
   //    因为②只派 cnt-1 只，最后恰好留一个宝物没有守卫。
   function spawnEnemies() {
     enemies.length = 0;
+    deadEnemies.length = 0;
     effects.length = 0;
     if (exitI < 0) return;
 
@@ -1132,6 +1137,7 @@
       var at = cells[c];
       enemies.push({
         x: at[0], y: at[1], tx: at[0], ty: at[1],
+        hx: at[0], hy: at[1],   // 出生点
         dir: null, rage: false, qteLockUntil: 0
       });
     }
@@ -1192,6 +1198,24 @@
           left = 0;
         }
       }
+    }
+  }
+
+  // 敌人死后 ENEMY_RESPAWN_MS 在出生点复活；
+  // 若玩家此刻在出生点 ENEMY_RESPAWN_SAFE_R 格内（切比雪夫距离），
+  // 则推迟到玩家离开后再复活（每帧检查，玩家一走开立刻生成）。
+  function tickRespawn(now) {
+    for (var i = deadEnemies.length - 1; i >= 0; i--) {
+      var d = deadEnemies[i];
+      if (now < d.respawnAt) continue;
+      if (Math.max(Math.abs(d.x - px), Math.abs(d.y - py)) <= CFG.ENEMY_RESPAWN_SAFE_R) continue;
+      deadEnemies.splice(i, 1);
+      enemies.push({
+        x: d.x, y: d.y, tx: d.x, ty: d.y,
+        hx: d.x, hy: d.y,
+        dir: null, rage: false, qteLockUntil: 0
+      });
+      beep(220, 0.1, 'sawtooth', 0.03);
     }
   }
 
@@ -1478,7 +1502,16 @@
     var now = performance.now();
     spawnCrack(e.x, e.y, now);          // 裂开消失
     var i = enemies.indexOf(e);
-    if (i >= 0) enemies.splice(i, 1);
+    if (i >= 0) {
+      enemies.splice(i, 1);
+      // 有出生点的敌人死亡后进入待复活队列
+      if (typeof e.hx === 'number' && typeof e.hy === 'number') {
+        deadEnemies.push({
+          x: e.hx, y: e.hy,
+          respawnAt: now + CFG.ENEMY_RESPAWN_MS
+        });
+      }
+    }
     closeQte();
     beep(880, 0.08, 'square', 0.05);
     setTimeout(function () { beep(1174, 0.1, 'square', 0.05); }, 80);
@@ -1513,6 +1546,7 @@
   // 进新局和回开始界面要做的清理完全一样，所以只留这一个入口。
   function resetCombat() {
     enemies.length = 0;
+    deadEnemies.length = 0;
     effects.length = 0;
     qte = null;
     qteGapUntil = 0;
@@ -1555,7 +1589,7 @@
     if (hp <= 0) loseGame();
   }
 
-  // 满 8 秒回一颗心，回满为止
+  // 满 30 秒回一颗心，回满为止
   function tickRegen(now) {
     if (hp <= 0 || hp >= CFG.HP_MAX) { regenAt = 0; return; }
     if (!regenAt) regenAt = now + CFG.REGEN_MS;
@@ -2137,7 +2171,9 @@
     }
     if (bx < 0) return;
     enemies.push({
-      x: bx, y: by, tx: bx, ty: by, dir: null, rage: false,
+      x: bx, y: by, tx: bx, ty: by,
+      hx: bx, hy: by,
+      dir: null, rage: false,
       qteLockUntil: now + CFG.TP_GRACE_MS
     });
     // 给一点反应时间：它一出生就贴着后背，不保护的话几乎必挨一下

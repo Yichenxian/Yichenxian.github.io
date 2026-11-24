@@ -721,7 +721,13 @@ function renderFrame(now) {
   if (!grid || !viewGame.players || !Object.keys(viewGame.players).length) return;
   const me = viewGame.players[selfId];
   let viewId = selfId;
-  if (me && !me.alive) {
+  // 死后观战：借队友的眼睛。没有座位（me 为空）也必须进这个分支——
+  // 死亡玩家换网络重连时，掉线那一下房主的 syncSeats() 已把他从 A.players 摘掉，
+  // 或者换网络后 userId 变了认不回座位，两种情况 players[selfId] 都是 undefined。
+  // 原来只在 me && !me.alive 时借视角，结果 viewId 停在 selfId 上、又取不到本人坐标，
+  // 被兜到 {x:1,y:1} 出生点：表现就是「只能看出生点、切观战按钮也没用」。
+  // 座位没了同样按观战处理，spectateTo 才能生效、也才能退到第一个活着的队友。
+  if (!me || !me.alive) {
     const spec = ownProfile().spectateTo;
     const aliveIds = Object.keys(viewGame.players).filter(id => viewGame.players[id].alive);
     viewId = (spec && viewGame.players[spec] && viewGame.players[spec].alive)

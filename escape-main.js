@@ -9,7 +9,7 @@ import {
 import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261122a';
 import { tickMonster, publicMonster } from './escape-ai.js?v=20261122a';
 import { tickBots } from './escape-bot.js?v=20261122a';
-import { createRenderer } from './escape-render.js?v=20261122a';
+import { createRenderer } from './escape-render.js?v=20261122e';
 import { createUI } from './escape-ui.js?v=20261122d';
 import { createSfx } from './escape-sfx.js?v=20261122a';
 import {
@@ -143,6 +143,38 @@ let botRoster = [];    // 房主维护的人机名单（大厅座位）
 const SFX_BEAT_R = 4;        // 心跳提示的最大格距（切比雪夫）
 let lastStepCell = -1;       // 自己上一帧所在格，用来判定「走了一步」
 let lastViewPos = null;      // 当前视角所在的格（死亡观战时是队友）
+/* 平滑移动：实体只用一份「显示坐标」（浮点格）缓动逼近权威整数格，
+   相机直接取被观看者的显示坐标；判定/同步/雾都仍走整数格。
+   换图 / 换观战目标 / 瞬移时直接归位，不做插值。 */
+const DISP_TAU = 85;         // 缓动时间常数 ms（< STEP_MS 160，一格在下一步前基本走完）
+const DISP_SNAP_DIST = 1.5;  // 超过这个格距视为瞬移（复活 / 重连 / 传送）
+const DISP_MONSTER = '__monster';  // 怪物在 dispPos 里的键；与玩家 id 不会撞
+const dispPos = Object.create(null);  // id -> { x, y }；每帧清掉已离场 id，不留垃圾
+let dispViewId = null;       // 上一帧借谁的视角；换人观看时相机要 snap
+let dispMapHash = null;      // 换图（新一局）时全部归位
+let lastRenderAt = 0;        // 上一帧时间，用来算缓动的 dt
+
+/** 把 id 的显示坐标朝权威整数格 (tx,ty) 缓动一格时间片。
+ *  snap=true（换图 / 换视角）或缺省 / 超距都直接归位，绝不跨越瞬移插值。 */
+function easeDisp(id, tx, ty, dt, snap) {
+  let d = dispPos[id];
+  if (!d || snap || Math.abs(tx - d.x) > DISP_SNAP_DIST || Math.abs(ty - d.y) > DISP_SNAP_DIST) {
+    d = dispPos[id] = { x: tx, y: ty };
+    return d;
+  }
+  const k = 1 - Math.exp(-dt / DISP_TAU);
+  d.x += (tx - d.x) * k;
+  d.y += (ty - d.y) * k;
+  if (Math.abs(tx - d.x) < 0.002) d.x = tx;
+  if (Math.abs(ty - d.y) < 0.002) d.y = ty;
+  return d;
+}
+function clearDisp() {
+  for (const k in dispPos) delete dispPos[k];
+  dispViewId = null;
+  dispMapHash = null;
+  lastRenderAt = 0;
+}
 let lastBeatAt = 0;          // 上一次心跳的时间戳
 let chaseHeard = false;      // 这轮追击是否已经响过「被盯上」的嘶鸣
 let bumpDir = null;          // 正顶着墙的方向；同方向按住不放只响一次撞墙声
@@ -361,6 +393,7 @@ function resetSession(status) {
   holdDir = null; holdAt = 0; pendingWall = false;
   pressedKeys.length = 0;
   lastViewPos = null;
+  clearDisp();  // 换局 / 退房：显示坐标全部作废，下一帧从权威格重新起步
   resetSfxTrackers();
   clearRoom();
   ui.setResume('', '');
@@ -755,9 +788,34 @@ function renderFrame(now) {
       ? spec : (aliveIds[0] || selfId);
   }
   const vp = viewGame.players[viewId] || { x: 1, y: 1 };
+  // 视野判定仍用权威整数格 —— 平滑只动画面，不动 sight / lit / 判定。
   const sight = computeSight(grid, vp.x, vp.y, FOG_SIGHT, FOG_PEEK);
   lastSight = sight;
-  const cam = centerCam(vp.x, vp.y);
+
+  /* ---- 平滑显示坐标：只影响画面，规则/同步仍走整数格 ----
+     dt 取真实帧间隔并夹到 50ms，避免切后台回来后一次跳过头；
+     换图 / 换观战目标时整体 snap，瞬移（复活 / 重连）由 easeDisp 的 1.5 格阈值兜底。 */
+  // dt 夹到 [0,50]：rAF 时间戳与 setPhase 里的 performance.now() 可能同帧交错，
+  // 负 dt 会让 exp 符号反过来、显示坐标朝反方向跑；后台切回的大间隔也不该一帧跳过头。
+  const dt = lastRenderAt ? Math.max(0, Math.min(50, now - lastRenderAt)) : 16;
+  lastRenderAt = now;
+  const snapAll = dispMapHash !== viewGame.mapHash || dispViewId !== viewId;
+  dispMapHash = viewGame.mapHash;
+  dispViewId = viewId;
+  const ids = Object.keys(viewGame.players);
+  // 回收离场实体（死亡掉座位 / 断线 / 换身份）：否则 dispPos 会随换人无限增长。
+  for (const k in dispPos) {
+    if (k === DISP_MONSTER) { if (!viewGame.monster) delete dispPos[k]; continue; }
+    if (ids.indexOf(k) === -1) delete dispPos[k];
+  }
+  for (const id of ids) {
+    const p = viewGame.players[id];
+    easeDisp(id, p.x, p.y, dt, snapAll);
+  }
+  // 相机跟着「被观看者」的显示坐标（浮点）走：他精确落在屏幕正中，世界从下面平滑滚过。
+  const dvp = dispPos[viewId] || easeDisp(viewId, vp.x, vp.y, dt, snapAll);
+  const cam = centerCam(dvp.x, dvp.y);
+
   // 死后观战：视角借队友的眼睛，但能力是自己的，倒下期间一律不生效，
   // 被抢救复活（alive 重新为 true）后才恢复。别把 myAbility() 直接塞进标记。
   const abilityOn = !!(me && me.alive);
@@ -767,14 +825,20 @@ function renderFrame(now) {
   const exitVision = ability === 3 && viewGame.exitActive;
   const allyVision = ability === 4;
   lastAbilityFx = { alive: abilityOn, viewId, distinguish, keyBeacons, exitVision, allyVision };
-  const ids = Object.keys(viewGame.players);
+
+  // 怪物同样缓动：x/y 留权威整数格给 lit/inView 判定，dx/dy 给渲染层画在平滑位置上。
+  let monsterDraw = null;
+  if (viewGame.monster) {
+    const md = easeDisp(DISP_MONSTER, viewGame.monster.x, viewGame.monster.y, dt, snapAll);
+    monsterDraw = { ...viewGame.monster, dx: md.x, dy: md.y };
+  }
   renderer.draw({
     grid, sight, mapHash: viewGame.mapHash,
-    camX: cam.camX, camY: cam.camY, px: vp.x, py: vp.y,
+    camX: cam.camX, camY: cam.camY, px: dvp.x, py: dvp.y,
     viewId,
     players: ids.map(id => {
-      const p = viewGame.players[id];
-      return { id, x: p.x, y: p.y, color: colorOf(id), alive: p.alive, bot: isBotId(id) };
+      const p = viewGame.players[id], d = dispPos[id];
+      return { id, x: p.x, y: p.y, dx: d.x, dy: d.y, color: colorOf(id), alive: p.alive, bot: isBotId(id) };
     }),
     keys: viewGame.keys.map((i, k) => ({ i, taken: !!viewGame.taken[k] })),
     fakeIds: revealedFakeIds,
@@ -782,7 +846,7 @@ function renderFrame(now) {
     keyBeacons,
     exitVision,
     exitI: viewGame.exitI,
-    monster: viewGame.monster,
+    monster: monsterDraw,
     allyVision,
     now
   });

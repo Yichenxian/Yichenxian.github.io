@@ -81,7 +81,8 @@ export function createRenderer(canvas) {
 
   let cell = 24, s = 360, dpr = 1, mapKey = '';
   let mapCamX = -999, mapCamY = -999;   // 视窗底图当前对准的相机格（变了才重画）
-  let shx = 0, shy = 0, st = null;
+  let camIX = 0, camIY = 0;             // 本帧相机的整数锚点；不足一格的部分放进 shx/shy
+  let shx = 0, shy = 0;
   const visionMask = buildVisionMask();
   const fogAlpha = new Float32Array(VIEW * VIEW).fill(1);
   let fogAt = 0, fogMapKey = '';
@@ -240,8 +241,12 @@ export function createRenderer(canvas) {
     }
   }
 
-  function sx(wx) { return (wx - st.camX) * cell + shx; }
-  function sy(wy) { return (wy - st.camY) * cell + shy; }
+  // 坐标换算：世界坐标先对整数锚点取相对格、乘 cell，再叠加亚格平移 shx/shy。
+  // 底图 drawImage 的目的地也用同一个 shx/shy（见 draw()），两者严格对齐：
+  //   sx(wx) = (wx - camIX)*cell + shx = (wx - camXf)*cell
+  // 即实体最终落在「相对浮点相机」的正确像素上，平滑跟随。
+  function sx(wx) { return (wx - camIX) * cell + shx; }
+  function sy(wy) { return (wy - camIY) * cell + shy; }
 
   /* ---------------- 钥匙 ---------------- */
   function keyShape(cx, cy, r, fake, known, pulse, now) {
@@ -314,7 +319,8 @@ export function createRenderer(canvas) {
 
   /* ---------------- 玩家 ---------------- */
   function drawPlayer(p, isSelf, dim, now) {
-    const px = sx(p.x), py = sy(p.y);
+    // 画在显示坐标（浮点）上，格子判定用的仍是 p.x/p.y 整数格。
+    const px = sx(p.dx === undefined ? p.x : p.dx), py = sy(p.dy === undefined ? p.y : p.dy);
     const bob = Math.sin(now / 330 + (isSelf ? 0 : p.x * 1.7)) * cell * (isSelf ? 0.022 : 0.012);
     const cx = px + cell / 2, cy = py + cell / 2 + bob;
     const half = cell * 0.33;
@@ -389,7 +395,8 @@ export function createRenderer(canvas) {
 
   /* ---------------- 怪物 ---------------- */
   function drawMonster(mm, now) {
-    const mx = sx(mm.x) + cell / 2, my = sy(mm.y) + cell / 2;
+    const mx = sx(mm.dx === undefined ? mm.x : mm.dx) + cell / 2;
+    const my = sy(mm.dy === undefined ? mm.y : mm.dy) + cell / 2;
     const stunned = mm.st === 'stun';
     const chasing = mm.st === 'chase';
     const r = cell * (stunned ? 0.3 : 0.37) * (1 + 0.05 * Math.sin(now / 200));
@@ -538,27 +545,32 @@ export function createRenderer(canvas) {
 
   /* ---------------- 主绘制 ---------------- */
   function draw(data) {
-    st = data;
-    shx = data.ox || 0; shy = data.oy || 0;
+    /* 平滑移动：摄像机是浮点格坐标（玩家显示坐标 - 半屏），但底图 / 迷雾 /
+       idx 都只能吃整数格。这里把相机四舍五入到整数格当「锚点」，不足一格的
+       部分换成像素级平移 shx/shy —— 这样 paintMap 只在跨整格时重画（不烧 CPU），
+       而整张世界靠平移量平滑滑动，实体坐标也走同一套平移，不会错位。 */
+    camIX = Math.round(data.camX); camIY = Math.round(data.camY);
+    shx = (camIX - data.camX) * cell;
+    shy = (camIY - data.camY) * cell;
     if (!data.grid || !data.sight) return;
-    if (mapKey !== data.mapHash || mapCamX !== data.camX || mapCamY !== data.camY) {
-      paintMap(data.grid, data.camX, data.camY);
-      mapKey = data.mapHash; mapCamX = data.camX; mapCamY = data.camY;
+    if (mapKey !== data.mapHash || mapCamX !== camIX || mapCamY !== camIY) {
+      paintMap(data.grid, camIX, camIY);
+      mapKey = data.mapHash; mapCamX = camIX; mapCamY = camIY;
     }
     if (fogMapKey !== data.mapHash) { fogAlpha.fill(1); fogAt = 0; fogMapKey = data.mapHash; }
     // 上一帧刚点亮、这一帧才淡出的格子也走记忆层：否则换图的那一帧会整屏"闪白"
 
 
-    const target = fogTargets(visionMask, data.sight, data.camX, data.camY);
+    const target = fogTargets(visionMask, data.sight, camIX, camIY);
     const dt = fogAt ? Math.min(FOG_FADE_MS, Math.max(0, data.now - fogAt)) : FOG_FADE_MS;
     fogAt = data.now;
     approachFog(fogAlpha, target, dt);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, s, s);
-    // 底图四周各留了 1 格缓冲，实际显示区从 (cell, cell) 起、宽高 VIEW*cell = s
-    ctx.drawImage(mapCanvas,
-      cell * dpr, cell * dpr, s * dpr, s * dpr, shx, shy, s, s);
+    // 底图四周各留了 1 格缓冲（上一格墙阴影 / 下一格描边用）。
+    // 平滑平移最多半格，缓冲正好兜住边缘，不会露黑边：整张贴、起点退一格。
+    ctx.drawImage(mapCanvas, shx - cell, shy - cell, (VIEW + 2) * cell, (VIEW + 2) * cell);
 
     const pulse = 0.5 + 0.5 * Math.sin(data.now / 260);
     const lit = data.sight.lit;
@@ -587,7 +599,7 @@ export function createRenderer(canvas) {
       if (!lit[pi] && !(data.allyVision && !isSelf)) continue;
       if (!inView(p.x, p.y)) continue;
       if (!p.alive) {
-        const px = sx(p.x), py = sy(p.y);
+        const px = sx(p.dx === undefined ? p.x : p.dx), py = sy(p.dy === undefined ? p.y : p.dy);
         ctx.save();
         ctx.strokeStyle = COLORS.CORPSE;
         ctx.lineWidth = Math.max(2, cell * 0.1);
@@ -605,8 +617,9 @@ export function createRenderer(canvas) {
     }
 
     // ---- 火把暖光 ----
-    const cx = (data.px - data.camX + 0.5) * cell + shx;
-    const cy = (data.py - data.camY + 0.5) * cell + shy;
+    // 跟随玩家显示坐标；sx/sy 里已含 shx/shy，这里直接用相对浮点相机的位置，别再叠加。
+    const cx = (data.px - data.camX + 0.5) * cell;
+    const cy = (data.py - data.camY + 0.5) * cell;
     const flick = 1 + 0.03 * Math.sin(data.now / 170) + 0.018 * Math.sin(data.now / 61);
     const torch = ctx.createRadialGradient(cx, cy, 0, cx, cy, cell * 4.3 * flick);
     torch.addColorStop(0, 'rgba(255,198,124,.16)');
@@ -618,6 +631,8 @@ export function createRenderer(canvas) {
     ctx.globalCompositeOperation = 'source-over';
 
     // ---- 雾 ----
+    // 视野圆恒以玩家为心，而玩家永远精确落在屏幕正中（相机跟着显示坐标走），
+    // 所以雾层保持屏幕居中、不随 shx/shy 平移：手电筒跟着人、世界从下面滚过去。
     paintFog(fogAlpha);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(fogCanvas, 0, 0);
@@ -673,7 +688,8 @@ export function createRenderer(canvas) {
           ctx.shadowColor = p.color || '#ffffff';
           ctx.shadowBlur = cell * 0.28;
           ctx.beginPath();
-          ctx.arc(sx(p.x) + cell / 2, sy(p.y) + cell / 2, cell * 0.15, 0, Math.PI * 2);
+          ctx.arc(sx(p.dx === undefined ? p.x : p.dx) + cell / 2,
+            sy(p.dy === undefined ? p.y : p.dy) + cell / 2, cell * 0.15, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }

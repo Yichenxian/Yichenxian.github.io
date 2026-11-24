@@ -133,34 +133,6 @@
             </section>
 
             <section class="lobby-sec">
-              <div class="sec-head"><span class="sec-name">联机</span></div>
-              <div class="lobby-line relay-line">
-              <label class="lobby-label" for="relayStrategy">中继</label>
-              <select class="field slim" id="relayStrategy">
-                <option value="nostr">Nostr（默认）</option>
-                <option value="torrent">BitTorrent</option>
-              </select>
-              <!-- 预选：值是逗号分隔的 wss 列表，空值 = 用 trystero 内置池随机取 5 条。
-                   这批地址于 2026-11-13 实测可连且允许匿名写入（详见 escape-net.js 注释）。 -->
-              <select class="field slim" id="relayPreset" title="Nostr 中继预设">
-                <option value="">默认 · 内置随机 5 条</option>
-                <option value="wss://nostr.azzamo.net,wss://nostr.data.haus,wss://nostr.chaima.info,wss://nostr.hifish.org,wss://nostr.sathoarder.com">速度优先 · 5 条</option>
-                <option value="wss://bucket.coracle.social,wss://relay.angor.io,wss://nostr.overmind.lol,wss://relay.mostro.network,wss://relay.nostr.net">备用 · 5 条</option>
-                <option value="custom">自定义…</option>
-              </select>
-              <input class="field" id="relayUrl" type="text" placeholder="wss://中继1,wss://中继2" autocomplete="off" spellcheck="false" hidden>
-            </div>
-              <!-- 免费穿透增强：公共 TURN 只在直连打不通时才被 ICE 选中，不拖慢正常对局 -->
-              <div class="lobby-line turn-line">
-                <label class="turn-toggle" for="turnOn">
-                  <input type="checkbox" id="turnOn" checked> TURN中转 (能直接连接就不用管这个)
-                </label>
-                <button class="btn tiny" id="btnNetCheck" type="button">网络自检</button>
-              </div>
-              <p class="ov-tip net-note" id="netNote" hidden></p>
-            </section>
-
-            <section class="lobby-sec">
               <div class="sec-head"><span class="sec-name">队伍</span><span class="sec-meta" id="rosterCount">0 / 4</span></div>
               <div class="roster" id="roster"></div>
               <div class="color-row">
@@ -324,6 +296,6 @@ window.MazeAudio = (function () {
 </script>
 <script src="bitcrush.js?v=20261122a"></script>
 <script src="maze-music.js?v=20261122a"></script>
-<script type="module" src="escape-main.js?v=20261122b"></script>
+<script type="module" src="escape-main.js?v=20261122d"></script>
 </body>
 </html>

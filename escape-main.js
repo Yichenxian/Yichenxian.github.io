@@ -10,11 +10,11 @@ import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=
 import { tickMonster, publicMonster } from './escape-ai.js?v=20261122a';
 import { tickBots } from './escape-bot.js?v=20261122a';
 import { createRenderer } from './escape-render.js?v=20261122a';
-import { createUI } from './escape-ui.js?v=20261122a';
+import { createUI } from './escape-ui.js?v=20261122d';
 import { createSfx } from './escape-sfx.js?v=20261122a';
 import {
   createNet, createSoloNet, parseQuery, normalizeRoomId, GAME0
-} from './escape-net.js?v=20261122a';
+} from './escape-net.js?v=20261122c';
 import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261122a';
 
 const STEP_MS = 160;      // 每格间隔（约 6 格/秒）
@@ -29,6 +29,24 @@ const BOT_META = [
   { id: 'ai2', name: '人机 2', color: '#00d2d3' },
   { id: 'ai3', name: '人机 3', color: '#b066ff' }
 ];
+
+/* ============================================================
+   联机配置（大厅里的「联机」UI 已删除，改在这里编辑）
+   ------------------------------------------------------------
+   strategy : 'nostr'（默认，推荐）或 'torrent'；房主和队友必须一致。
+   relayUrl : Nostr 中继地址串，逗号分隔；'' = 用 escape-net.js 里的
+              DEFAULT_RELAYS 固定那一组（推荐，别乱改，两头要完全一致）。
+              BitTorrent 策略用公共 Tracker，这项填了也无效。
+   turnOn   : true 开公共 TURN 中转（默认，只在直连打不通时生效）；
+              false 只用 STUN 直连，对称 NAT 下会连不上。
+   改完保存、强刷（Ctrl+F5）即可生效。URL 里的 ?s= / ?u= / ?turn=0
+   仍可临时覆盖这里的默认值，方便调试。
+   ============================================================ */
+const NET_CONFIG = {
+  strategy: 'nostr',
+  relayUrl: '',
+  turnOn: true
+};
 
 const DIR_BY_NAME = { up: [0, -1], right: [1, 0], down: [0, 1], left: [-1, 0] };
 const DIR_BY_VEC = { '0,-1': 'up', '1,0': 'right', '0,1': 'down', '-1,0': 'left' };
@@ -54,14 +72,14 @@ let grid = null;
 let mapHash = '';
 let lastSight = null;
 let lobbyStatus = '创建房间并邀请队友；人数不够可以先添加人机补位。';
-let strategy = q.strategy || 'nostr';
-let relayUrl = '';
+let strategy = q.strategy || NET_CONFIG.strategy;
+let relayUrl = NET_CONFIG.relayUrl;
 
 /* ---------------- 免费穿透：TURN 开关 ----------------
-   默认开；公共 TURN 只在直连打不通时才被 ICE 选中，正常对局不会变慢。
-   ?turn=0 关掉；?turn=turn:h:3478,turns:h:5349&turnuser=&turnpass= 换自建服务器 */
+   默认由 NET_CONFIG.turnOn 控制（true 开）；公共 TURN 只在直连打不通时才被 ICE 选中，
+   正常对局不会变慢。?turn=0 关掉；?turn=turn:h:3478,turns:h:5349&turnuser=&turnpass= 换自建服务器 */
 let turnUrls = q.turnUrls, turnUser = q.turnUser, turnPass = q.turnPass;
-if (q.turnOff) ui.setTurnOn(false);
+ui.setTurnOn(q.turnOff ? false : NET_CONFIG.turnOn);
 function iceOpts() {
   return { turn: ui.getTurnOn(), turnUrls: turnUrls, turnUser: turnUser, turnPass: turnPass };
 }
@@ -385,7 +403,10 @@ function shortName(id) {
 function userIds() {
   // 还没进房时自己不算座位：否则「开始游戏」会在 selfId 还没赋值时被点下去
   const out = joined ? [selfId] : [];
-  const users = Object.keys(net.getUsers());
+  // 用 getRoster() 而不是 getUsers()：后者只反映本机直连拓扑（还带冻结缓存），
+  // 一对玩家之间连接失败时会互相漏掉对方，大厅少座位、房主 A.players 少人。
+  // getRoster() 是连接图 ∪ 跨 mesh 同步的 profile，全房间一致。
+  const users = Object.keys(net.getRoster ? net.getRoster() : net.getUsers());
   for (let i = 0; i < users.length; i++) if (out.indexOf(users[i]) < 0) out.push(users[i]);
   const list = botList();
   for (let i = 0; i < list.length; i++) if (out.indexOf(list[i].id) < 0) out.push(list[i].id);
@@ -430,7 +451,7 @@ function dropPlayer(id) {
 /** 真人进房后把人机从队尾挤掉，保证总人数不超过 4 */
 function trimBots() {
   if (!net.isHost) return false;
-  const humans = 1 + Object.keys(net.getUsers()).length;
+  const humans = 1 + Object.keys(net.getRoster ? net.getRoster() : net.getUsers()).length;
   let changed = false;
   while (botRoster.length && humans + botRoster.length > 4) {
     const last = botRoster.pop();

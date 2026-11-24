@@ -232,9 +232,23 @@ export function createNet() {
     return cfg;
   }
 
+  /** 房间名册（不含自己）：getUsers() 只反映"本机直连/虚拟 peer"拓扑，而且带一层
+      冻结缓存。某一对 WebRTC 连接失败时，那两个人会互相从对方名册里消失（其他人
+      却看得到两人），连房主的权威玩家表都会因此少人。
+      profile 是跨 mesh 同步的 user state，用它的 key 做并集兜底，名册就与
+      "谁连得上谁"解耦、全房间一致。语义与 getUsers() 一致：不含自己。 */
+  function getRoster() {
+    const out = {};
+    const users = room ? (room.getUsers() || {}) : {};
+    Object.keys(users).forEach(id => { if (id && id !== selfId) out[id] = 1; });
+    const ps = profile ? profile.getAll() : {};
+    Object.keys(ps).forEach(id => { if (id && id !== selfId) out[id] = 1; });
+    return out;
+  }
+
   function emitUsers() {
     if (!room) return;
-    const users = room.getUsers() || {};
+    const users = getRoster();
     emit('onUsers', {
       count: 1 + Object.keys(users).length,
       users,
@@ -453,7 +467,10 @@ export function createNet() {
     probeIce: (o) => probeIce(Object.assign({}, lastOpts || {}, o)),
     getProfiles: () => profile ? profile.getAll() : {},
     getGame: () => game ? game.get() : GAME0,
+    // getRoster() 是连接图 + profile 的并集，全房间一致的名义名册。
+    // getUsers() 保留原名给需要"真实连接"的场景，但座位/玩家表一律用 getRoster()。
     getUsers: () => room ? (room.getUsers() || {}) : {},
+    getRoster,
     get selfId() { return selfId; },
     get isHost() { return isHost; },
     get hostUserId() { return hostUserId; },
@@ -507,6 +524,7 @@ export function createSoloNet() {
     getProfiles: () => profiles,
     getGame: () => game,
     getUsers: () => users,
+    getRoster: () => users,
     get selfId() { return 'solo0'; },
     get isHost() { return true; },
     get hostUserId() { return 'solo0'; },

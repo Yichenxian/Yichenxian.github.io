@@ -79,7 +79,11 @@ export function createUI() {
   // 免费 TURN 开关：默认开。关掉只留 STUN，严格 NAT 下就别指望能连上了
   let turnOn = true;
   try { turnOn = localStorage.getItem(TURN_KEY) !== '0'; } catch (e) { turnOn = true; }
-  els.turnOn.checked = turnOn;
+  // 联机设置改成纯文件配置（大厅里那块「联机」UI 已删除）：
+  // 由 escape-main.js 的 NET_CONFIG 统一注入，DOM 控件不再存在，全部走内存状态。
+  let relayStrategy = 'nostr';
+  let relayUrl = '';
+  if (els.turnOn) els.turnOn.checked = turnOn;
   let toastTimer = 0;
   let lastTeamHtml = '';   // 队友条每帧都会重算，串没变就别碰 DOM
   let relayLocked = false;   // 房间一建好，中继策略就不能再改
@@ -148,14 +152,14 @@ export function createUI() {
     on(els.btnRevive, () => handlers.onRevive && handlers.onRevive());
     on(els.btnSpecPrev, () => handlers.onSpec && handlers.onSpec(-1));
     on(els.btnSpecNext, () => handlers.onSpec && handlers.onSpec(1));
-    els.relayStrategy.addEventListener('change', () => { syncRelay(); notifyRelay(); });
-    els.relayPreset.addEventListener('change', () => {
-      if (els.relayPreset.value === RELAY_CUSTOM) els.relayUrl.focus();
+    if (els.relayStrategy) els.relayStrategy.addEventListener('change', () => { syncRelay(); notifyRelay(); });
+    if (els.relayPreset) els.relayPreset.addEventListener('change', () => {
+      if (els.relayPreset.value === RELAY_CUSTOM && els.relayUrl) els.relayUrl.focus();
       syncRelay();
       notifyRelay();
     });
-    els.relayUrl.addEventListener('change', notifyRelay);
-    els.turnOn.addEventListener('change', () => {
+    if (els.relayUrl) els.relayUrl.addEventListener('change', notifyRelay);
+    if (els.turnOn) els.turnOn.addEventListener('change', () => {
       setTurnOn(els.turnOn.checked);
       if (handlers.onTurnChange) handlers.onTurnChange(els.turnOn.checked);
     });
@@ -424,54 +428,58 @@ export function createUI() {
     els.rvPerPlayer.innerHTML = a + (list.length ? '' : '<div class="rv-empty">本局没有记录</div>');
   }
 
-  /* ---- 中继：预设下拉 = 快捷填充，选「自定义」才露出输入框 ---- */
-  function matchPreset(url) {
-    if (!url) return '';
-    const opts = els.relayPreset.options;
-    for (let i = 0; i < opts.length; i++) if (opts[i].value === url) return url;
-    return RELAY_CUSTOM;
-  }
-
-  /** 当前生效的中继地址串（逗号分隔）；空串 = 用内置池 */
-  function currentRelayUrl() {
-    const v = els.relayPreset.value;
-    return v === RELAY_CUSTOM ? els.relayUrl.value.trim() : v;
-  }
-
-  /** 锁房间 / BitTorrent 不适用 wss 中继 / 自定义才显示输入框，统一在这里收口 */
+  /* ---- 中继设置：大厅 UI 已删，状态完全由 NET_CONFIG / setRelayUI 注入内存 ----
+     DOM 控件可能不存在，所以这里全部做「有则同步、无则只改内存」的兼容。 */
   function syncRelay() {
-    const torrent = els.relayStrategy.value === 'torrent';
-    const custom = els.relayPreset.value === RELAY_CUSTOM;
+    // 保留旧 DOM 的兼容分支：如果哪天又把控件加回来，行为跟以前一致。
+    if (!els.relayStrategy) return;
+    const torrent = relayStrategy === 'torrent';
+    const custom = els.relayPreset && els.relayPreset.value === RELAY_CUSTOM;
+    els.relayStrategy.value = relayStrategy;
     els.relayStrategy.disabled = relayLocked;
-    els.relayPreset.disabled = relayLocked || torrent;
-    els.relayUrl.disabled = relayLocked || torrent;
-    els.relayUrl.hidden = !custom;
-    els.turnOn.disabled = relayLocked;
-    els.relayPreset.title = torrent
-      ? 'BitTorrent 用公共 Tracker，不需要 wss 中继'
-      : 'Nostr 中继预设（' + (currentRelayUrl() || '内置池随机 5 条') + '）';
+    if (els.relayPreset) {
+      els.relayPreset.disabled = relayLocked || torrent;
+      const opts = els.relayPreset.options;
+      let match = '';
+      for (let i = 0; i < opts.length; i++) if (opts[i].value === relayUrl) match = relayUrl;
+      els.relayPreset.value = relayUrl ? (match || RELAY_CUSTOM) : '';
+      els.relayPreset.title = torrent
+        ? 'BitTorrent 用公共 Tracker，不需要 wss 中继'
+        : 'Nostr 中继预设（' + (relayUrl || '内置池随机 5 条') + '）';
+    }
+    if (els.relayUrl) {
+      els.relayUrl.value = relayUrl || '';
+      els.relayUrl.disabled = relayLocked || torrent;
+      els.relayUrl.hidden = !(custom || (!matchPresetKnown(relayUrl) && !!relayUrl));
+    }
+    if (els.turnOn) els.turnOn.disabled = relayLocked;
   }
-
+  function matchPresetKnown(url) {
+    if (!els.relayPreset || !url) return false;
+    const opts = els.relayPreset.options;
+    for (let i = 0; i < opts.length; i++) if (opts[i].value === url) return true;
+    return false;
+  }
   function notifyRelay() {
-    if (handlers.onRelayChange) handlers.onRelayChange(els.relayStrategy.value, currentRelayUrl());
+    if (handlers.onRelayChange) handlers.onRelayChange(relayStrategy, relayUrl);
   }
 
   function setRelayUI(strategy, url) {
-    els.relayStrategy.value = strategy;
-    els.relayUrl.value = url || '';
-    els.relayPreset.value = matchPreset(url || '');
+    relayStrategy = (strategy === 'torrent' || strategy === 'nostr') ? strategy : 'nostr';
+    relayUrl = url || '';
     syncRelay();
   }
-  function getRelayUI() { return { strategy: els.relayStrategy.value, url: currentRelayUrl() }; }
+  function getRelayUI() { return { strategy: relayStrategy, url: relayUrl }; }
 
   /* ---- 穿透开关 / 网络自检结果 ---- */
   function setTurnOn(v) {
     turnOn = v !== false;
-    els.turnOn.checked = turnOn;
+    if (els.turnOn) els.turnOn.checked = turnOn;
     try { localStorage.setItem(TURN_KEY, turnOn ? '1' : '0'); } catch (e) { /* 隐私模式 */ }
   }
   function getTurnOn() { return turnOn; }
   function setNetNote(text, tone) {
+    if (!els.netNote) return;
     els.netNote.textContent = text || '';
     els.netNote.hidden = !text;
     els.netNote.className = 'ov-tip net-note' + (tone ? ' ' + tone : '');

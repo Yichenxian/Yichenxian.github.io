@@ -14,6 +14,9 @@ export const GAME0 = {
   exitI: -1, exitActive: false, monsterHomeI: -1, spawns: [],
   abilities: {},
   players: {}, bots: [],
+  // 房主权威名册：[{ id, name, color, closed, closedRound }]。座位、HUD 队友条、
+  // 能力确认计数都从这里派生，所以不再依赖"本机与某位队友之间那张 WebRTC 连没连上"。
+  roster: [],
   monster: { x: 0, y: 0, st: 'wander', target: null },
   startedAt: 0, keysDoneAt: 0, endedAt: 0, win: false,
   stats: { dmgFake: 0, dmgMonster: 0, reviveCount: 0 },
@@ -232,11 +235,11 @@ export function createNet() {
     return cfg;
   }
 
-  /** 房间名册（不含自己）：getUsers() 只反映"本机直连/虚拟 peer"拓扑，而且带一层
-      冻结缓存。某一对 WebRTC 连接失败时，那两个人会互相从对方名册里消失（其他人
-      却看得到两人），连房主的权威玩家表都会因此少人。
-      profile 是跨 mesh 同步的 user state，用它的 key 做并集兜底，名册就与
-      "谁连得上谁"解耦、全房间一致。语义与 getUsers() 一致：不含自己。 */
+  /** 本机名册（不含自己）：getUsers() 只反映"本机直连/虚拟 peer"拓扑，而且带一层
+      冻结缓存；profile 也只是直连 peer 之间同步的 user state。
+      两者都只代表"我和谁连上了"，所以对某一对握手失败的玩家，这份名册会缺人。
+      座位表已经改成读房主广播的 game.roster（见 escape-main 的 userIds()），
+      这里保留并集只作兜底：名册还没到（刚进房 / 单机 / 老版本房主）时用它。 */
   function getRoster() {
     const out = {};
     const users = room ? (room.getUsers() || {}) : {};
@@ -456,8 +459,9 @@ export function createNet() {
     // hostUserId 必须一起清：它现在会在进房途中从 game 状态回填，
     // 留着旧值会让下一次进房的输入先定向发给上一位房主。
     hostUserId = '';
-    // 大厅是按 getUsers() 画座位的：离开后必须再广播一次空名册，
-    // 否则会一直挂着上一个房间的队友（emitUsers 在 room=null 时会早退，所以这里直接 emit）
+    // 座位是按房主广播的 game.roster 画的（见 escape-main 的 userIds()）：
+    // 离开后必须再广播一次空名册，否则会一直挂着上一个房间的队友
+    // （emitUsers 在 room=null 时会早退，所以这里直接 emit）
     emit('onUsers', { count: 1, users: {}, profiles: {} });
   }
 

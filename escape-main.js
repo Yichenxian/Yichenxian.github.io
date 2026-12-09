@@ -14,7 +14,7 @@ import { createUI } from './escape-ui.js?v=20261122d';
 import { createSfx } from './escape-sfx.js?v=20261122a';
 import {
   createNet, createSoloNet, parseQuery, normalizeRoomId, GAME0
-} from './escape-net.js?v=20261122c';
+} from './escape-net.js?v=20261210a';
 import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261122a';
 
 const STEP_MS = 160;      // 每格间隔（约 6 格/秒）
@@ -220,6 +220,29 @@ function clonePlayers(src) {
   return out;
 }
 
+/** 房主权威名册：房主看到的座位（自己 + 直连队友 + 人机）连同名字/颜色/确认状态。
+    它随 publicGame 广播，客端不再各自按"本机连到谁"推导座位 —— 一对玩家之间
+    WebRTC 握手失败时，两人仍然能通过房主这条链路互相看到对方。 */
+function hostRoster() {
+  const ids = hostSeats();
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (isBotId(id)) continue;   // 人机走 game.bots，不混进真人名册
+    const p = (id === selfId ? ownProfile() : (profiles[id] || {})) || {};
+    const name = String(p.name || '').trim() || (id === selfId ? (ui.getName() || '') : '');
+    out.push({
+      id,
+      name,
+      // 房主手上没有这个人的 profile 时留空，客端会退回本机 profile / 默认色
+      color: p.color || (id === selfId ? (ui.getColor() || '') : ''),
+      closed: !!p.closed,
+      closedRound: p.closedRound | 0
+    });
+  }
+  return out;
+}
+
 function publicGame() {
   return {
     phase: A.phase, roundId: A.roundId, hostUserId: net.hostUserId,
@@ -238,6 +261,8 @@ function publicGame() {
     abilities: Object.assign({}, A.abilities),
     players: clonePlayers(A.players),
     bots: botRoster.map(b => ({ id: b.id, name: b.name, color: b.color })),
+    // 真人名册：座位表 / HUD 队友条 / 能力确认计数的唯一来源（客端据此不再逐对依赖连线）
+    roster: net.isHost ? hostRoster() : [],
     monster: A.monster ? publicMonster(A.monster) : { x: 0, y: 0, st: 'wander', target: null },
     startedAt: A.startedAt, keysDoneAt: A.keysDoneAt, endedAt: A.endedAt, win: A.win,
     stats: Object.assign({}, A.stats),
@@ -248,9 +273,22 @@ function publicGame() {
 function publish() {
   const g = publicGame();
   viewGame = g;
+  lastRosterJson = JSON.stringify(g.roster || []);
   net.setGame(g);
   // 还没进房（joined=false）时只刷新本地快照，别把大厅顶回开场页
   if (joined) syncPhase();
+}
+
+/* 名册去重：onUsers 会被 profile 变色/关卡片等频繁触发，只有名册真的变了才广播，
+   免得把 game state 写爆。内容是 roster 的规范化 JSON。 */
+let lastRosterJson = '';
+function publishRosterIfChanged() {
+  if (!net.isHost) return false;
+  const json = JSON.stringify(hostRoster());
+  if (json === lastRosterJson) return false;
+  lastRosterJson = json;
+  publish();
+  return true;
 }
 
 /* ---------------- 断线重进：补发定向数据 ----------------
@@ -418,9 +456,22 @@ function botInfo(id) {
 function isBotId(id) { return !!botInfo(id); }
 function botCount() { return botList().length; }
 
+/** 房主广播的权威名册里的一条（没有名册 / 没有这个人时返回 null）。
+    座位、HUD 队友条、飘字名字颜色、能力确认计数都以它为准。 */
+function rosterEntry(id) {
+  const r = viewGame && Array.isArray(viewGame.roster) ? viewGame.roster : null;
+  if (!r) return null;
+  for (let i = 0; i < r.length; i++) if (r[i] && r[i].id === id) return r[i];
+  return null;
+}
+
 function colorOf(id) {
   const b = botInfo(id);
   if (b) return b.color;
+  if (id === selfId) return ui.getColor() || (profiles[id] || {}).color || '#ffffff';
+  // 房主广播的名册优先：这样同一个人在各端颜色一致（profile 可能还在路上）
+  const e = rosterEntry(id);
+  if (e && e.color) return e.color;
   return (profiles[id] || {}).color || '#ffffff';
 }
 function shortName(id) {
@@ -428,19 +479,81 @@ function shortName(id) {
   if (b) return b.name;
   if (id === selfId) return ui.getName() || '我';
   // 队友在开场页填的名字：飘字、座位、复盘都走这里，所以一处改动全链路生效
+  const e = rosterEntry(id);
+  if (e && String(e.name || '').trim()) return String(e.name).trim();
   const p = profiles[id];
   const n = p && String(p.name || '').trim();
   return n || String(id).slice(0, 6);
 }
 
-function userIds() {
-  // 还没进房时自己不算座位：否则「开始游戏」会在 selfId 还没赋值时被点下去
-  const out = joined ? [selfId] : [];
-  // 用 getRoster() 而不是 getUsers()：后者只反映本机直连拓扑（还带冻结缓存），
-  // 一对玩家之间连接失败时会互相漏掉对方，大厅少座位、房主 A.players 少人。
-  // getRoster() 是连接图 ∪ 跨 mesh 同步的 profile，全房间一致。
+/** 名字/颜色的最终来源：房主广播的名册优先，本机 profile 兜底。
+    名册还没到（刚进房 / 旧房主）时退回 profile，行为与改动前一致。 */
+function metaOf(id) {
+  const e = rosterEntry(id);
+  if (e) return e;
+  return profiles[id] || null;
+}
+/** 「已确认」用的字段：自己看本地；房主看自己手上的 profile；
+    客端看房主广播的名册（含 closed/closedRound），这样不会因为跟某人没直连就永远卡住。 */
+function closedInfo(id) {
+  if (id === selfId) return ownProfile();
+  if (net.isHost) return profiles[id] || {};
+  return metaOf(id) || {};
+}
+
+/** 本机直连名册（不含自己、不含人机）。
+    只反映"我和谁连上了"——所以在客端它不足以当座位表，仅作名册缺位时的兜底。 */
+function localPeers() {
+  const out = {};
   const users = Object.keys(net.getRoster ? net.getRoster() : net.getUsers());
-  for (let i = 0; i < users.length; i++) if (out.indexOf(users[i]) < 0) out.push(users[i]);
+  for (let i = 0; i < users.length; i++) {
+    const id = users[i];
+    if (id && id !== selfId) out[id] = 1;
+  }
+  return out;
+}
+
+/** 没有房主名册时的座位（单机 / 名册尚未到达）：本机直连 + 自己 + 人机 */
+function fallbackSeats() {
+  const out = joined ? [selfId] : [];
+  const peers = localPeers();
+  Object.keys(peers).forEach(id => { if (out.indexOf(id) < 0) out.push(id); });
+  const list = botList();
+  for (let i = 0; i < list.length; i++) if (out.indexOf(list[i].id) < 0) out.push(list[i].id);
+  return out;
+}
+
+/** 房主侧的真实座位（权威名册的原料）：房主能连上谁就是谁 + 自己 + 人机。
+    客端不用它当座位，只用它兜底。 */
+function hostSeats() {
+  const out = fallbackSeats();
+  // 房主自己必定在名册里：joined 只表示"页面已经走完 join 流程"，
+  // 而名册的正确性不该挂在那个时序上（程序化建房不会置 joined）——
+  // 一旦名册漏了房主，全房间都看不到房主，正是这个 bug 的另一副面孔。
+  // 房间刚建好、afterJoin 还没跑时 selfId 还是空的，退回 net.selfId。
+  const me = selfId || net.selfId;
+  if (me && out.indexOf(me) < 0) out.unshift(me);
+  return out;
+}
+
+function userIds() {
+  // 座位按房主广播的权威名册走：名册是房主一份数据播出来的，
+  // 与"A 和 B 之间那张 WebRTC 连没连上"完全无关。
+  // 以前这里取 net.getRoster()（连接图 ∪ profile）—— 而 trystero 的 state /
+  // user-state 差分同步只走直连 peer，profile 也走同一条路，所以一对玩家握手
+  // 失败时这份"并集"同样缺人：A 看不到 B、B 看不到 A，别人却都正常，正是那个 bug。
+  if (net.isHost) return hostSeats();   // 房主必须用实时名册：掉线要立刻摘座位
+  const r = viewGame && Array.isArray(viewGame.roster) ? viewGame.roster : null;
+  if (!r || !r.length) return fallbackSeats();   // 名册还没到：退回本机直连名册
+  const out = [];
+  for (let i = 0; i < r.length; i++) {
+    const id = r[i] && r[i].id;
+    if (id && out.indexOf(id) < 0) out.push(id);
+  }
+  // 自己必须占一个座位：刚进房、房主还没把自己写进名册的那一小段空窗。
+  // 这里刻意不再并本机直连名册——名册已经权威，多塞人只会多出幽灵座位。
+  if (joined && selfId && out.indexOf(selfId) < 0) out.push(selfId);
+  // 人机同理（客端 botList 读 viewGame.bots，通常已经在名册里了）
   const list = botList();
   for (let i = 0; i < list.length; i++) if (out.indexOf(list[i].id) < 0) out.push(list[i].id);
   return out;
@@ -484,7 +597,9 @@ function dropPlayer(id) {
 /** 真人进房后把人机从队尾挤掉，保证总人数不超过 4 */
 function trimBots() {
   if (!net.isHost) return false;
-  const humans = 1 + Object.keys(net.getRoster ? net.getRoster() : net.getUsers()).length;
+  // 真人数量＝房主名册里的真人（不含人机）。以前用 getRoster().length，
+  // 但那份名册对"没和自己连上的队友"是不准的，会导致人机挤不掉、座位溢出。
+  const humans = userIds().length - botRoster.length;
   let changed = false;
   while (botRoster.length && humans + botRoster.length > 4) {
     const last = botRoster.pop();
@@ -543,7 +658,9 @@ function renderAbility() {
   let count = 0;
   ids.forEach(id => {
     if (isBotId(id)) { count++; return; }          // 人机自动确认
-    const p = profiles[id];
+    // 用 closedInfo 而不是 profiles[id]：客端读的是房主名册里广播的确认状态，
+    // 这样就算自己跟某位队友直连没建起来，也不会永远停在「已确认 2/4」。
+    const p = closedInfo(id);
     if (p && p.closed && p.closedRound === viewGame.roundId) count++;
   });
   ui.renderAbility({ ability: myAbility(), closed, closedCount: count });
@@ -564,7 +681,7 @@ function checkAbilitiesClosed() {
   }
   for (let i = 0; i < ids.length; i++) {
     if (isBotId(ids[i])) continue;                 // 人机不需要关弹窗
-    const p = profiles[ids[i]];
+    const p = closedInfo(ids[i]);
     if (!p || !p.closed || p.closedRound !== A.roundId) return;
   }
   A.phase = 'playing';
@@ -1175,6 +1292,9 @@ net.on('onUsers', d => {
   if (net.isHost && trimBots()) publish();
   // 有人退出本局：删掉座位再判定一次，别让「已经走掉的人」卡住胜负
   if (net.isHost && syncSeats()) publish();
+  // 名册本身有变化（有人进/出、改名换色、关能力卡）就必须重播一次，
+  // 否则客端拿不到新的 roster：座位、HUD 队友条、确认计数都会停在旧值上。
+  if (net.isHost && publishRosterIfChanged()) { /* 已在内部 publish */ }
   resendReveals(d.users);
   if (phase === 'lobby') renderLobby();
   if (phase === 'abilities') renderAbility();

@@ -5,15 +5,15 @@
    → 火把暖光（lighter）
    → 平滑雾层（低分辨率上采样，边缘是有机的圆，不是格子阶梯）
    → 暗角
-   → 穿雾标记 / 画面外箭头（能力①③④）
+   → 穿雾标记 / 画面外箭头（能力①②③④）
 
    雾层压在实体之上：墙后的东西被黑幕一起盖住，格子亮起时自然浮现，
    不必给每个实体单独算透明度。
    ============================================================ */
 
-import { N, idx, xOf, yOf } from './escape-map.js?v=20261210e';
+import { N, idx, xOf, yOf } from './escape-map.js?v=20261210f';
 import { VIEW, projectEdge, buildVisionMask, fogTargets, approachFog, FOG_FADE_MS }
-  from './escape-fog.js?v=20261210e';
+  from './escape-fog.js?v=20261210f';
 
 export const COLORS = {
   FLOOR_A: '#242b35',
@@ -35,6 +35,7 @@ export const COLORS = {
   FAKE_RING: '#ff2d2d',
   MONSTER: '#18030e',
   MONSTER_EYE: '#ffd45a',
+  MONSTER_MARK: '#ff3b52',
   BEACON: '#ffe6a8',
   CORPSE: '#8e7e83'
 };
@@ -659,9 +660,24 @@ export function createRenderer(canvas) {
     // 画在雾层之后：目标通常在画面外，雾层边缘是不透明黑，画在雾前会被整个盖掉。
     // 没有这支箭头时，只有能力③的人知道往哪走，剩下的人只能在迷宫里瞎转，
     // 等于把最后一段变成单人任务 —— 而胜利要求活着的人全部到场。
+    // 两种情况都要给指示，别留空白：画面外 → 箭头；画面内但还没点亮 → 虚化轮廓。
     if (data.exitActive && data.exitI >= 0 && !exitShown) {
-      const e = projectEdge(ex, ey, data.camX, data.camY);
-      if (e) arrow(e.gx, e.gy, e.angle, COLORS.EXIT_GOLD, 0.42, data.now);
+      if (inView(ex, ey)) {
+        const gx = sx(ex) + cell / 2, gy = sy(ey) + cell / 2;
+        ctx.save();
+        ctx.strokeStyle = COLORS.EXIT_GOLD;
+        ctx.lineWidth = Math.max(2, cell * 0.07);
+        ctx.setLineDash([cell * 0.2, cell * 0.16]);
+        ctx.globalAlpha = 0.35 + 0.25 * pulse;
+        ctx.shadowColor = COLORS.EXIT_GOLD;
+        ctx.shadowBlur = cell * 0.3;
+        roundRect(ctx, gx - cell * 0.44, gy - cell * 0.44, cell * 0.88, cell * 0.88, cell * 0.16);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const e = projectEdge(ex, ey, data.camX, data.camY);
+        if (e) arrow(e.gx, e.gy, e.angle, COLORS.EXIT_GOLD, 0.42, data.now);
+      }
     }
 
     // ---- 倒下的队友：可抢救者的位置暴露给全队 ----
@@ -741,21 +757,32 @@ export function createRenderer(canvas) {
       }
     }
 
-    // ---- 能力③：终点透视 ----
-    if (data.exitVision && data.exitI >= 0) {
-      if (inView(ex, ey)) {
-        ctx.save();
-        ctx.strokeStyle = COLORS.EXIT_GOLD;
-        ctx.lineWidth = Math.max(2, cell * 0.08);
-        ctx.shadowColor = COLORS.EXIT_GOLD;
-        ctx.shadowBlur = cell * 0.36;
-        ctx.globalAlpha = 0.6 + 0.3 * pulse;
-        roundRect(ctx, sx(ex) + cell * 0.07, sy(ey) + cell * 0.07, cell * 0.86, cell * 0.86, cell * 0.14);
-        ctx.stroke();
-        ctx.restore();
-      } else {
-        const e = projectEdge(ex, ey, data.camX, data.camY);
-        if (e) arrow(e.gx, e.gy, e.angle, COLORS.EXIT_GOLD, 0.46, data.now);
+    // ---- 能力③：感知怪踪 ----
+    // 怪物的位置本来只在「视野内 + 视口内」才画得出（同玩家的公平规则），
+    // 这条能力把它变成全图信息：只补画那些"看不见"的怪 ——
+    // 画面外用暗红箭头指方向，画面内被雾遮住用暗红微光点。
+    // 已经正常画出来的怪跳过，避免叠一层重影。
+    if (data.monsterVision) {
+      const mons = data.monsters || [];
+      for (let k = 0; k < mons.length; k++) {
+        const mm = mons[k];
+        if (!mm) continue;
+        if (lit[idx(mm.x, mm.y)] && inView(mm.x, mm.y)) continue;
+        if (!inView(mm.x, mm.y)) {
+          const e = projectEdge(mm.x, mm.y, data.camX, data.camY);
+          if (e) arrow(e.gx, e.gy, e.angle, COLORS.MONSTER_MARK, 0.3, data.now);
+        } else {
+          ctx.save();
+          ctx.fillStyle = COLORS.MONSTER_MARK;
+          ctx.globalAlpha = 0.32 + 0.22 * pulse;
+          ctx.shadowColor = COLORS.MONSTER_MARK;
+          ctx.shadowBlur = cell * 0.3;
+          ctx.beginPath();
+          ctx.arc(sx(mm.dx === undefined ? mm.x : mm.dx) + cell / 2,
+            sy(mm.dy === undefined ? mm.y : mm.dy) + cell / 2, cell * 0.13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
     }
   }

@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const V = '?v=20261210e';
+const V = '?v=20261210f';
 const map = await import('../escape-map.js' + V);
 const fog = await import('../escape-fog.js' + V);
 

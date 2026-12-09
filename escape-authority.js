@@ -7,9 +7,9 @@
 
 import {
   idx, xOf, yOf, CFG, makeRng, shuffle, generateMap, publicMapInfo, setMapSize
-} from './escape-map.js?v=20261210e';
-import { createMonster } from './escape-ai.js?v=20261210e';
-import { createBot } from './escape-bot.js?v=20261210e';
+} from './escape-map.js?v=20261210f';
+import { createMonster } from './escape-ai.js?v=20261210f';
+import { createBot } from './escape-bot.js?v=20261210f';
 
 /** 受伤后的无敌时间；主控的 tryRevive 也要用，所以从这里导出 */
 export const INVULN_MS = 900;

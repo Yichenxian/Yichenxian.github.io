@@ -5,17 +5,17 @@
 
 import {
   N, idx, inBounds, CFG, unpackGrid, hashGrid, setMapSize
-} from './escape-map.js?v=20261210e';
-import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210e';
-import { tickMonster, publicMonster } from './escape-ai.js?v=20261210e';
-import { tickBots } from './escape-bot.js?v=20261210e';
-import { createRenderer } from './escape-render.js?v=20261210e';
-import { createUI } from './escape-ui.js?v=20261210e';
-import { createSfx } from './escape-sfx.js?v=20261210e';
+} from './escape-map.js?v=20261210f';
+import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210f';
+import { tickMonster, publicMonster } from './escape-ai.js?v=20261210f';
+import { tickBots } from './escape-bot.js?v=20261210f';
+import { createRenderer } from './escape-render.js?v=20261210f';
+import { createUI } from './escape-ui.js?v=20261210f';
+import { createSfx } from './escape-sfx.js?v=20261210f';
 import {
   createNet, createSoloNet, parseQuery, normalizeRoomId, GAME0
-} from './escape-net.js?v=20261210e';
-import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210e';
+} from './escape-net.js?v=20261210f';
+import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210f';
 
 const STEP_MS = 160;      // 每格间隔（约 6 格/秒）
 /* 广播间隔：publicGame() 每次都要带上整张地图的 base64（约 3.5KB），
@@ -987,9 +987,12 @@ function renderFrame(now) {
   const ability = abilityOn ? myAbility() : 0;
   const distinguish = ability === 2;
   const keyBeacons = ability === 1;
-  const exitVision = ability === 3 && viewGame.exitActive;
+  // 能力③「感知怪踪」：怪物的位置本来就只在视野内可见，这条能力把它变成
+  // 全图信息 —— 画面外给暗红箭头，画面内被雾遮住给暗红微光点。它和①④一样
+  // 属于「信息域」能力，信息本身要靠快捷短语传出去（「小心怪」因此第一次有内容）。
+  const monsterVision = ability === 3;
   const allyVision = ability === 4;
-  lastAbilityFx = { alive: abilityOn, viewId, distinguish, keyBeacons, exitVision, allyVision };
+  lastAbilityFx = { alive: abilityOn, viewId, distinguish, keyBeacons, monsterVision, allyVision };
 
   // 怪物同样缓动：x/y 留权威整数格给 lit/inView 判定，dx/dy 给渲染层画在平滑位置上。
   // 多只怪物各用一份显示坐标（键名带怪物 id），互不干扰。
@@ -1016,13 +1019,13 @@ function renderFrame(now) {
     fakeIds: revealedFakeIds,
     distinguish,
     keyBeacons,
-    exitVision,
     exitI: viewGame.exitI,
     // 终点是否已激活：渲染层用它决定画不画那圈金色脉动，
     // 以及"钥匙集齐后全员指向终点"的箭头。早先漏传这个字段，
     // 导致集齐钥匙后终点在画面上看起来仍是没开的样子。
     exitActive: !!viewGame.exitActive,
     monsters: monsterDraw,
+    monsterVision,
     allyVision,
     now
   });

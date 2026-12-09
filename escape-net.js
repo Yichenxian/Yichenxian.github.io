@@ -17,7 +17,9 @@ export const GAME0 = {
   // 房主权威名册：[{ id, name, color, closed, closedRound }]。座位、HUD 队友条、
   // 能力确认计数都从这里派生，所以不再依赖"本机与某位队友之间那张 WebRTC 连没连上"。
   roster: [],
-  monster: { x: 0, y: 0, st: 'wander', target: null },
+  // 多只怪物：[{ id, x, y, st, target }]。开局一只，房主按钥匙进度往后补。
+  // 早先是单个 monster 对象；改成数组是因为"压力随进度递增"需要能同时存在多只。
+  monsters: [],
   startedAt: 0, keysDoneAt: 0, endedAt: 0, win: false,
   stats: { dmgFake: 0, dmgMonster: 0, reviveCount: 0 },
   review: null

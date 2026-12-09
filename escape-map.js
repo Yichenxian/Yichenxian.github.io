@@ -23,6 +23,10 @@ export const CFG = {
   KEY_RATIO: 0.09,         // 钥匙房占死胡同比例
   KEY_MIN: 8,
   KEY_MAX: 12,
+  // 钥匙数量随地图边长缩放：KEY_MIN/KEY_MAX 是 51 边的基准值，
+  // 大图按 (N/51) 放大上限。原先 KEY_MAX 12 是硬夹，100×100 的图
+  // 和 50×50 的图钥匙数一模一样，地图变大只是走得更久、不变难。
+  KEY_SCALE_BASE: 51,
   FAKE_RATE: 0.27,
   FAKE_MIN: 2,
   FAKE_MAX: 4,
@@ -30,7 +34,13 @@ export const CFG = {
   KEY_MIN_SPAWN: 8,        // 钥匙房离出生点最小路径距离
   SPAWN_MIN_GAP: 12,       // 四出生点两两最小路径距离
   EXIT_MIN_DIST: 22,       // 终点离最近出生点的最小路径距离（开局摸不到）
-  EXIT_KEY_MAX: 35,        // 终点到最远真钥匙的最大路径距离（按 N 动态缩放，见 generateMap）
+  EXIT_KEY_MAX: 35,        // 终点到最远真钥匙的最大路径距离（51 边基准，见 EXIT_KEY_SCALE）
+  // 上一行只是基准值。原先写成 Math.max(35, N*0.7)，可实测 51 边的
+  // worstKey 中位数就有 64（完美迷宫绕路多，BFS 距离本来就长），
+  // 于是主生成循环 30 次尝试一次都过不了，全部落进最后的「极端兜底」分支。
+  // 后果是 EXIT_MIN_DIST / EXIT_KEY_MAX / 怪物巢穴约束全成了死代码，
+  // 每张图还白跑 30 次完整生成。改成按边长线性给的现实上限。
+  EXIT_KEY_SCALE: 1.0,
   MONSTER_HOME_R: 6,       // 怪物游荡环带半径
   MONSTER_MIN_SPAWN: 16,   // 怪物离出生点最小路径距离
   HP_MAX: 3,
@@ -178,10 +188,28 @@ function pickSpawns(grid) {
   return spawns;
 }
 
+/** 假钥匙上限同理随地图缩放，否则大图里假钥匙占比会掉到无关紧要 */
+export function fakeMaxFor(n) {
+  const s = Math.max(1, (n || N) / CFG.KEY_SCALE_BASE);
+  return Math.max(CFG.FAKE_MAX, Math.round(CFG.FAKE_MAX * s));
+}
+
+/** 一张图按死胡同数量算出来的目标钥匙数（未受"最少/最多"夹逼） */
+export function keyTargetFor(deadEndCount, n) {
+  const want = Math.round((deadEndCount || 0) * CFG.KEY_RATIO);
+  return clamp(want, CFG.KEY_MIN, keyMaxFor(n));
+}
+
+/** 钥匙数量上限随地图边长缩放；51 边时就是 CFG.KEY_MAX（12） */
+export function keyMaxFor(n) {
+  const s = Math.max(1, (n || N) / CFG.KEY_SCALE_BASE);
+  return Math.max(CFG.KEY_MAX, Math.round(CFG.KEY_MAX * s));
+}
+
 function chooseKeyRooms(grid, deadEnds, spawnMin, rng) {
   const pool = deadEnds.filter(i => spawnMin[i] >= CFG.KEY_MIN_SPAWN);
   shuffle(pool, rng);
-  const want = clamp(Math.round(deadEnds.length * CFG.KEY_RATIO), CFG.KEY_MIN, CFG.KEY_MAX);
+  const want = clamp(Math.round(deadEnds.length * CFG.KEY_RATIO), CFG.KEY_MIN, keyMaxFor(N));
   const chosen = [];
   const cache = new Map();
   for (let k = 0; k < pool.length && chosen.length < want; k++) {
@@ -244,6 +272,39 @@ function pickExit(grid, keyRooms, spawnMin, minSpawnDist) {
     if (worst < bestV) { bestV = worst; best = i; }
   }
   return { exitI: best, worstKey: bestV, keyDists };
+}
+
+/** 多只怪物的巢穴：第一只沿用 pickMonsterHome（贴着终点、离出生点远），
+ *  之后的巢穴散布在迷宫各处，彼此至少隔着 MONSTER_HOME_SPREAD 步 ——
+ *  全都堆在终点旁边的话，"随钥匙进度加怪"就只是把终点变成一坨怪，
+ *  前半场照样空场。地图生成期算好，随 publicMapInfo 一起下发。 */
+const MONSTER_HOME_SPREAD = 10;
+
+function pickMonsterHomes(grid, exitI, spawnMin) {
+  const homes = [];
+  const first = pickMonsterHome(grid, exitI, spawnMin);
+  if (first < 0) return homes;
+  homes.push(first);
+  // 候选：所有通道格，按「离出生点距离」从远到近铺开
+  const cands = [];
+  for (let i = 0; i < TOTAL; i++) {
+    if (grid[i] !== 0 || spawnMin[i] < CFG.MONSTER_MIN_SPAWN) continue;
+    cands.push(i);
+  }
+  cands.sort((a, b) => spawnMin[b] - spawnMin[a]);
+  const distCache = [bfsDistances(grid, first)];
+  for (let c = 0; c < cands.length && homes.length < 3; c++) {
+    const cand = cands[c];
+    if (homes.indexOf(cand) !== -1) continue;
+    let ok = true;
+    for (let h = 0; h < homes.length; h++) {
+      let d = distCache[h];
+      if (!d) { d = bfsDistances(grid, homes[h]); distCache[h] = d; }
+      if (d[cand] < MONSTER_HOME_SPREAD) { ok = false; break; }
+    }
+    if (ok) homes.push(cand);
+  }
+  return homes;
 }
 
 function pickMonsterHome(grid, exitI, spawnMin) {
@@ -333,7 +394,7 @@ export function generateMap(seed) {
     braid(grid, deadEnds, keyRooms, rng);
 
     // 真假分配：假钥匙不计通关进度
-    const fakeCount = clamp(Math.round(keyRooms.length * CFG.FAKE_RATE), CFG.FAKE_MIN, CFG.FAKE_MAX);
+    const fakeCount = clamp(Math.round(keyRooms.length * CFG.FAKE_RATE), CFG.FAKE_MIN, fakeMaxFor(N));
     const order = shuffle(keyRooms.slice(), rng);
     const fakeSet = new Set(order.slice(0, fakeCount));
     const keys = keyRooms.map(i => ({ i, real: !fakeSet.has(i) }));
@@ -341,8 +402,13 @@ export function generateMap(seed) {
 
     const minSpawnDist = attempt < 15 ? CFG.EXIT_MIN_DIST : (attempt < 25 ? 18 : 15);
     const ex = pickExit(grid, keyRooms, spawnMin, minSpawnDist);
-    // 终点到最远真钥匙的距离上限随边长缩放（51 时约 35，100 时约 71）
-    if (ex.exitI < 0 || ex.worstKey > Math.max(CFG.EXIT_KEY_MAX, Math.round(N * 0.7))) continue;
+    // 终点到最远真钥匙的距离上限：51 边约 51、101 边约 101。
+    // 这条约束的本意是「别把终点扔在离所有钥匙都极远的地方」，
+    // 而不是一个绝对步数；完美迷宫里 BFS 距离本来就长，硬编码 35 会让
+    // 主循环永远过不去（见 CFG.EXIT_KEY_SCALE 的注释）。
+    // 同时随重试次数逐步放宽，别让一条软约束把整次生成卡死。
+    const keyCap = (CFG.EXIT_KEY_SCALE * N) * (attempt < 10 ? 1 : (attempt < 20 ? 1.15 : 1.3));
+    if (ex.exitI < 0 || ex.worstKey > Math.max(CFG.EXIT_KEY_MAX, Math.round(keyCap))) continue;
 
     // 钥匙 / 终点在 braid 之后仍可达
     const reach = bfsDistances(grid, spawns[0]);
@@ -352,6 +418,8 @@ export function generateMap(seed) {
 
     const monsterHomeI = pickMonsterHome(grid, ex.exitI, spawnMin);
     if (monsterHomeI < 0 || spawnMin[monsterHomeI] < CFG.MONSTER_MIN_SPAWN) continue;
+    // 第 2、3 只怪物的备用巢穴（房主按钥匙进度放出来，见 escape-authority.js）
+    const monsterHomes = pickMonsterHomes(grid, ex.exitI, spawnMin);
 
     return {
       seed, grid, deadEndCount: deadEnds.length,
@@ -363,6 +431,7 @@ export function generateMap(seed) {
       spawnIs: spawns,
       exitI: ex.exitI,
       monsterHomeI,
+      monsterHomes: monsterHomes.length ? monsterHomes : [monsterHomeI],
       mapB64: packGrid(grid),
       mapHash: hashGrid(grid)
     };
@@ -398,6 +467,7 @@ export function generateMap(seed) {
     spawnIs: spawns,
     exitI,
     monsterHomeI: mh >= 0 ? mh : exitI,
+    monsterHomes: mh >= 0 ? [mh] : [exitI],
     mapB64: packGrid(grid),
     mapHash: hashGrid(grid)
   };
@@ -416,6 +486,8 @@ export function publicMapInfo(m) {
     fakeTotal: m.fakeTotal,
     exitI: m.exitI,
     monsterHomeI: m.monsterHomeI,
+    // 全部怪物巢穴（第 1 只就是 monsterHomeI）。房主按钥匙进度从这里往后放怪。
+    monsterHomes: (m.monsterHomes || [m.monsterHomeI]).slice(),
     spawns: m.spawns.map(s => ({ x: s.x, y: s.y }))
   };
 }

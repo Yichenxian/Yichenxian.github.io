@@ -11,9 +11,9 @@
    不必给每个实体单独算透明度。
    ============================================================ */
 
-import { N, idx, xOf, yOf } from './escape-map.js?v=20261122a';
+import { N, idx, xOf, yOf } from './escape-map.js?v=20261210e';
 import { VIEW, projectEdge, buildVisionMask, fogTargets, approachFog, FOG_FADE_MS }
-  from './escape-fog.js?v=20261122a';
+  from './escape-fog.js?v=20261210e';
 
 export const COLORS = {
   FLOOR_A: '#242b35',
@@ -577,7 +577,11 @@ export function createRenderer(canvas) {
     const inView = (wx, wy) => wx >= data.camX && wx < data.camX + VIEW && wy >= data.camY && wy < data.camY + VIEW;
     const ex = xOf(data.exitI), ey = yOf(data.exitI);
 
-    if (data.exitI >= 0 && lit[data.exitI] && inView(ex, ey)) drawExit(ex, ey, !!data.exitActive, data.now);
+    // 终点实体：走近了才画（迷雾规则不变）。注意"钥匙集齐后全员指向终点"
+    // 的那支箭头不在这里画 —— 它必须落在雾层之后，否则会被边缘的高浓度黑
+    // 整个盖掉（箭头的存在意义恰恰是目标在画面外的时候）。
+    const exitShown = data.exitI >= 0 && lit[data.exitI] && inView(ex, ey);
+    if (exitShown) drawExit(ex, ey, !!data.exitActive, data.now);
 
     for (let k = 0; k < data.keys.length; k++) {
       const key = data.keys[k];
@@ -589,8 +593,14 @@ export function createRenderer(canvas) {
         !!data.distinguish && isFake, pulse, data.now);
     }
 
-    if (data.monster && lit[idx(data.monster.x, data.monster.y)]
-        && inView(data.monster.x, data.monster.y)) drawMonster(data.monster, data.now);
+    // 多只怪物逐只画：只有落在自己视野(lit)且进入视口时才可见（与玩家同一条公平规则）
+    const mons = data.monsters || [];
+    for (let k = 0; k < mons.length; k++) {
+      const mm = mons[k];
+      if (!mm) continue;
+      if (!lit[idx(mm.x, mm.y)] || !inView(mm.x, mm.y)) continue;
+      drawMonster(mm, data.now);
+    }
 
     for (let k = 0; k < data.players.length; k++) {
       const p = data.players[k];
@@ -644,6 +654,41 @@ export function createRenderer(canvas) {
     vg.addColorStop(1, 'rgba(0,0,0,.42)');
     ctx.fillStyle = vg;
     ctx.fillRect(0, 0, s, s);
+
+    // ---- 钥匙集齐后：全员指向终点 ----
+    // 画在雾层之后：目标通常在画面外，雾层边缘是不透明黑，画在雾前会被整个盖掉。
+    // 没有这支箭头时，只有能力③的人知道往哪走，剩下的人只能在迷宫里瞎转，
+    // 等于把最后一段变成单人任务 —— 而胜利要求活着的人全部到场。
+    if (data.exitActive && data.exitI >= 0 && !exitShown) {
+      const e = projectEdge(ex, ey, data.camX, data.camY);
+      if (e) arrow(e.gx, e.gy, e.angle, COLORS.EXIT_GOLD, 0.42, data.now);
+    }
+
+    // ---- 倒下的队友：可抢救者的位置暴露给全队 ----
+    // 只画「还没用过复活机会」的倒下者，用自己的颜色做箭头 —— 队友看颜色就知道
+    // 该去救谁、往哪走。已经救过一次（reviveUsed）的人再倒下就彻底观战，
+    // 不再报点（否则等于给全队一个免费定位器）。
+    for (let k = 0; k < data.players.length; k++) {
+      const p = data.players[k];
+      if (p.alive || p.reviveUsed) continue;
+      if (p.id === data.viewId) continue;                 // 自己倒下不给自己画箭头
+      if (!inView(p.x, p.y)) {
+        const e = projectEdge(p.x, p.y, data.camX, data.camY);
+        if (e) arrow(e.gx, e.gy, e.angle, p.color || '#ffffff', 0.34, data.now);
+      } else if (!lit[idx(p.x, p.y)]) {
+        // 在视口内但被雾遮着：画一圈同色微光，别让他被墙吞掉
+        ctx.save();
+        ctx.fillStyle = p.color || '#ffffff';
+        ctx.globalAlpha = 0.3 + 0.25 * pulse;
+        ctx.shadowColor = p.color || '#ffffff';
+        ctx.shadowBlur = cell * 0.3;
+        ctx.beginPath();
+        ctx.arc(sx(p.dx === undefined ? p.x : p.dx) + cell / 2,
+          sy(p.dy === undefined ? p.y : p.dy) + cell / 2, cell * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
 
     // ---- 能力①：钥匙透视 ----
     if (data.keyBeacons) {

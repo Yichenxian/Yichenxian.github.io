@@ -10,8 +10,8 @@
       玩家却要松手、看路、重按，「狭窄迷宫甩不掉」就是这么来的。
    ============================================================ */
 
-import { N, idx, xOf, yOf, bfsDistances, bfsStep, CFG } from './escape-map.js?v=20261122a';
-import { computeSight, MONSTER_SIGHT } from './escape-fog.js?v=20261122a';
+import { N, idx, xOf, yOf, bfsDistances, bfsStep, CFG } from './escape-map.js?v=20261210e';
+import { computeSight, MONSTER_SIGHT } from './escape-fog.js?v=20261210e';
 
 export const AI = {
   ROAM_MS: 470,          // 游荡：约 2.1 格/秒
@@ -24,8 +24,10 @@ export const AI = {
   HOME_R: CFG.MONSTER_HOME_R
 };
 
-export function createMonster(homeI, rng) {
+export function createMonster(homeI, rng, id) {
   return {
+    // 多只怪物时靠 id 区分（渲染/广播/音效都要按 id 记账）。旧调用不传就退回固定名。
+    id: id || '__monster',
     x: xOf(homeI), y: yOf(homeI),
     homeI,
     st: 'wander',
@@ -172,6 +174,6 @@ export function tickMonster(m, grid, players, now) {
 
 /** 只广播这几项，避免把 BFS 距离场塞进网络状态 */
 export function publicMonster(m) {
-  // 僵直借用 st 字段广播（不新增字段，客端/测试都按 4 项约定）
-  return { x: m.x, y: m.y, st: m.stu ? 'stun' : m.st, target: m.target };
+  // 僵直借用 st 字段广播（不新增 st 的取值）；id 给多只怪物做区分。
+  return { id: m.id || '__monster', x: m.x, y: m.y, st: m.stu ? 'stun' : m.st, target: m.target };
 }

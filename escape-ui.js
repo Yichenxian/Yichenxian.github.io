@@ -66,6 +66,7 @@ export function createUI() {
     hudTimer: $('hudTimer'), hudRoom: $('hudRoom'), hudTeam: $('hudTeam'),
     btnWall: $('btnWall'), btnRevive: $('btnRevive'), btnSpecPrev: $('btnSpecPrev'), btnSpecNext: $('btnSpecNext'),
     btnKb: $('btnKb'), kbLabel: $('kbLabel'), pad: $('pad'), toast: $('toast'),
+    sayRow: $('sayRow'), sayBtns: document.querySelectorAll('#sayRow [data-say]'),
     toolbar: $('toolbar'), btnBackRoomTop: $('btnBackRoomTop'),
     sideCard: $('sideCard'), scMeta: $('scMeta'), scTeam: $('scTeam'),
     scKeys: $('scKeys'), scBar: $('scBar'), scHint: $('scHint'),
@@ -171,6 +172,15 @@ export function createUI() {
       // 极矮视口键盘可能超出视口，展开时允许 .wrap 内部滚动到底
       document.body.classList.toggle('pad-open', show);
     });
+    /* 快捷短语：按钮上的文字就是发出去的内容，不另开输入框。
+       死亡观战时也允许发（队友正需要「来救我」这类信息）。 */
+    if (els.sayBtns && els.sayBtns.length) {
+      els.sayBtns.forEach(b => {
+        b.addEventListener('click', () => {
+          if (handlers.onSay) handlers.onSay(b.getAttribute('data-say') || '');
+        });
+      });
+    }
   }
 
   function showOnly(name) {
@@ -181,6 +191,8 @@ export function createUI() {
     els.startView.hidden = name !== 'intro';
     els.lobbyView.hidden = name !== 'lobby';
     els.hud.classList.toggle('show', name === 'playing');
+    // 快捷短语只在对局里有意义：房间里发「来救我」没人看得懂
+    if (els.sayRow) els.sayRow.hidden = name !== 'playing';
     // 侧栏信息卡同理：只在对局里、且只在横向布局显示（CSS 媒体查询兜底）
     if (els.sideCard) els.sideCard.hidden = name !== 'playing';
   }
@@ -201,7 +213,7 @@ export function createUI() {
     if (on) els.btnResume.textContent = short ? '回到房间 ' + short : '回到上次的房间';
     els.startTip.textContent = on
       ? '上次在房间 ' + (short || '') + ' 里，点上面按钮直接回去（可能是进行中的对局）'
-      : '4 人开局 · 房主为裁判 · 人数不够可在房间内添加人机';
+      : '2 人即可开局 · 房主为裁判 · 想满编可在房间内添加人机';
   }
 
   /** 「返回房间」只给房主、且只在局内亮；用 disabled 而不是 hidden，
@@ -213,7 +225,7 @@ export function createUI() {
     els.btnStartGame.hidden = !d.isHost;
     els.btnStartGame.disabled = !d.canStart;
     els.btnStartGame.textContent = d.isHost
-      ? (d.canStart ? '开始游戏' : '等待玩家 ' + d.userCount + ' / 4')
+      ? (d.canStart ? '开始游戏' : '等待队友（至少 2 人）')
       : '等待房主开始';
     els.btnCopyInvite.hidden = !d.roomId;
     // 没进房时房号只是占位，整条压暗，别让「------」抢走注意力
@@ -252,7 +264,8 @@ export function createUI() {
     const info = ABILITY_INFO[d.ability] || { name: '--', desc: '--' };
     els.abilityName.textContent = info.name;
     els.abilityDesc.textContent = info.desc;
-    els.abilityClosedCount.textContent = '已确认 ' + d.closedCount + ' / 4' + (d.closed ? '（你已确认）' : '');
+    const total = (d.total | 0) || 4;
+    els.abilityClosedCount.textContent = '已确认 ' + d.closedCount + ' / ' + total + (d.closed ? '（你已确认）' : '');
     els.btnAbilityClose.disabled = !!d.closed;
     els.btnAbilityClose.textContent = d.closed ? '等待队友…' : '关闭';
   }

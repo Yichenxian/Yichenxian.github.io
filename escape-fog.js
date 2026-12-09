@@ -12,7 +12,7 @@
       · 每格浓度逐帧趋近目标，亮↔黑走渐变而不是硬切。
    ============================================================ */
 
-import { N, idx, xOf, yOf, inBounds, clamp } from './escape-map.js?v=20261122a';
+import { N, idx, xOf, yOf, inBounds, clamp } from './escape-map.js?v=20261210e';
 
 export const FOG_SIGHT = 4;      // 玩家四个正交方向各看 4 格
 // 视线从十字射线沿通路格扩散到整个半径 4：视野形状接近固定的圆形光圈，

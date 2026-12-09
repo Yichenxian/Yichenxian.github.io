@@ -1,0 +1,4 @@
+# 验证用的临时静态服务器与浏览器截图，不入库
+.tmp-serve.mjs
+browser-screenshots/
+.shots/

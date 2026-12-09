@@ -6,10 +6,10 @@
    ============================================================ */
 
 import {
-  idx, CFG, makeRng, shuffle, generateMap, publicMapInfo, setMapSize
-} from './escape-map.js?v=20261122a';
-import { createMonster } from './escape-ai.js?v=20261122a';
-import { createBot } from './escape-bot.js?v=20261122a';
+  idx, xOf, yOf, CFG, makeRng, shuffle, generateMap, publicMapInfo, setMapSize
+} from './escape-map.js?v=20261210e';
+import { createMonster } from './escape-ai.js?v=20261210e';
+import { createBot } from './escape-bot.js?v=20261210e';
 
 /** 受伤后的无敌时间；主控的 tryRevive 也要用，所以从这里导出 */
 export const INVULN_MS = 900;
@@ -18,7 +18,7 @@ function fresh() {
   return {
     roundId: 0, phase: 'lobby', map: null, info: null, grid: null,
     players: {}, abilities: {}, taken: {}, realTaken: 0, fakePicked: 0,
-    exitActive: false, monster: null,
+    exitActive: false, monsters: [],
     startedAt: 0, keysDoneAt: 0, endedAt: 0, win: false,
     stats: { dmgFake: 0, dmgMonster: 0, reviveCount: 0 },
     review: null, lastSeq: {}, evtId: 0,
@@ -55,10 +55,55 @@ export function createAuthority(fx) {
     };
   }
 
+  /** 地图生成期算好的全部怪物巢穴（第 1 个就是 monsterHomeI） */
+  function monsterHomes() {
+    if (!A.info) return [];
+    const hs = A.info.monsterHomes;
+    if (hs && hs.length) return hs;
+    return A.info.monsterHomeI >= 0 ? [A.info.monsterHomeI] : [];
+  }
+
+  /** 钥匙进度 → 本局应该有几只怪物：0~1/3 一只、1/3~2/3 两只、之后三只。
+   *  一开局就把三只全放出来，是「开局即地狱、后期反而安全」；随进度递增才
+   *  让后半程（钥匙少了、离终点近了）依然有压迫感，也让队伍有明确的紧张升级。 */
+  function targetMonsterCount() {
+    const total = Math.max(1, (A.info && A.info.realTotal) || 1);
+    const frac = A.realTaken / total;
+    const cap = Math.max(1, monsterHomes().length);
+    const want = 1 + (frac >= 1 / 3 ? 1 : 0) + (frac >= 2 / 3 ? 1 : 0);
+    return Math.min(want, cap);
+  }
+
+  /** 按钥匙进度补怪（只增不减：已经放出来的怪物不会因为进度回退而消失）。
+   *  返回是否真的加了怪物，调用方据此广播。 */
+  function syncMonsters() {
+    if (A.phase !== 'playing') return 0;
+    const want = targetMonsterCount();
+    const homes = monsterHomes();
+    const seed = (A.map && A.map.seed) || 1;
+    let added = 0;
+    while (A.monsters.length < want && homes.length) {
+      const n = A.monsters.length;
+      const homeI = homes[n % homes.length];
+      if (homeI === undefined || homeI < 0) break;
+      A.monsters.push(createMonster(
+        homeI,
+        makeRng((seed ^ 0x27d4eb2d) + n * 0x9e3779b9),
+        '__monster' + (n + 1)
+      ));
+      added++;
+    }
+    return added;
+  }
+
   function startGame(mapSize) {
     if (!fx.isHost() || !fx.joined() || !fx.selfId()) return;
     const ids = fx.userIds();
-    if (ids.length !== 4) { fx.toast('必须满 4 人才能开始（可添加人机补位）'); return; }
+    // 至少两人。以前硬要求满 4 人（含人机补位）—— 但"缺人"和"人不够玩"是两件事：
+    // 三个人已经在房间里聊好了，却因为凑不齐第四个人而不能开局，逼得大家去
+    // 拉一个陌生人或者退房。现在两个人就能开，剩几个席位空着就空着，
+    // 想要满编的房主自己加人机（大厅里那个「添加人机」）。
+    if (ids.length < 2) { fx.toast('至少需要 2 人才能开始'); return; }
 
     // 先按房主选的地图尺寸切好网格边长，再生成 —— N/TOTAL 是 live binding，
     // 客户端收到广播 size 后同样 setMapSize 才能正确解包 mapB64
@@ -102,7 +147,12 @@ export function createAuthority(fx) {
       const p = A.players[id];
       bots.push(createBot({ id: meta.id, name: meta.name, color: meta.color }, idx(p.x, p.y)));
     });
-    A.monster = createMonster(map.monsterHomeI, makeRng(seed ^ 0x27d4eb2d));
+    // 第 1 只怪物开局就放（原来那只），后两只按钥匙进度补（见 syncMonsters）
+    A.monsters = [];
+    const homes = monsterHomes();
+    if (homes.length) {
+      A.monsters.push(createMonster(homes[0], makeRng(seed ^ 0x27d4eb2d), '__monster1'));
+    }
     fx.publish();
 
     A.reveals = {};
@@ -136,13 +186,23 @@ export function createAuthority(fx) {
     }
   }
 
+  /** 逃生判定：只要"还活着的人"都到了终点就算赢。
+   *  允许站在终点 3×3 范围内 —— 迷宫出口是一格宽的门洞，四人同时挤上去
+   *  需要的操作精度远超本游戏的移动手感（160ms 一格、连走），实际上就是
+   *  「谁最后一个到谁就赢不了」，等于随机坑一个人。放宽到相邻一格后，
+   *  四个人站成一团也成立，收尾才是一起冲线而不是互相推挤。 */
+  function atExit(p) {
+    if (!A.info || A.info.exitI < 0) return false;
+    const ex = xOf(A.info.exitI), ey = yOf(A.info.exitI);
+    return Math.abs(p.x - ex) <= 1 && Math.abs(p.y - ey) <= 1;
+  }
+
   function checkEnd() {
     if (A.phase !== 'playing' || !A.info) return;
     const ids = Object.keys(A.players);
     const alive = ids.filter(id => A.players[id].alive);
     if (!alive.length) { endGame(false); return; }
-    if (A.exitActive && A.info.exitI >= 0 &&
-        alive.every(id => idx(A.players[id].x, A.players[id].y) === A.info.exitI)) {
+    if (A.exitActive && A.info.exitI >= 0 && alive.every(id => atExit(A.players[id]))) {
       endGame(true);
     }
   }
@@ -189,5 +249,6 @@ export function createAuthority(fx) {
     fx.emit({ type: win ? 'WIN' : 'LOSE' });
   }
 
-  return { A, bots, resetA, startGame, damage, checkEnd, endGame, emptyReview, buildReview };
+  return { A, bots, resetA, startGame, damage, checkEnd, endGame, emptyReview, buildReview,
+           syncMonsters, targetMonsterCount, monsterHomes };
 }

@@ -1,0 +1,10 @@
+{
+  "name": "harness-escape",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "合作逃生迷宫（纯静态站，无构建；这里只用来跑纯函数单测）",
+  "scripts": {
+    "test": "node tests/escape-map.test.js && node tests/escape-fog.test.js && node tests/escape-authority.test.js"
+  }
+}

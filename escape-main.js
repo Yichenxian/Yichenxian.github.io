@@ -5,17 +5,17 @@
 
 import {
   N, idx, inBounds, CFG, unpackGrid, hashGrid, setMapSize
-} from './escape-map.js?v=20261122a';
-import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261122a';
-import { tickMonster, publicMonster } from './escape-ai.js?v=20261122a';
-import { tickBots } from './escape-bot.js?v=20261122a';
-import { createRenderer } from './escape-render.js?v=20261122e';
-import { createUI } from './escape-ui.js?v=20261122d';
-import { createSfx } from './escape-sfx.js?v=20261122a';
+} from './escape-map.js?v=20261210e';
+import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210e';
+import { tickMonster, publicMonster } from './escape-ai.js?v=20261210e';
+import { tickBots } from './escape-bot.js?v=20261210e';
+import { createRenderer } from './escape-render.js?v=20261210e';
+import { createUI } from './escape-ui.js?v=20261210e';
+import { createSfx } from './escape-sfx.js?v=20261210e';
 import {
   createNet, createSoloNet, parseQuery, normalizeRoomId, GAME0
-} from './escape-net.js?v=20261210a';
-import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261122a';
+} from './escape-net.js?v=20261210e';
+import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210e';
 
 const STEP_MS = 160;      // 每格间隔（约 6 格/秒）
 /* 广播间隔：publicGame() 每次都要带上整张地图的 base64（约 3.5KB），
@@ -148,7 +148,8 @@ let lastViewPos = null;      // 当前视角所在的格（死亡观战时是队
    换图 / 换观战目标 / 瞬移时直接归位，不做插值。 */
 const DISP_TAU = 85;         // 缓动时间常数 ms（< STEP_MS 160，一格在下一步前基本走完）
 const DISP_SNAP_DIST = 1.5;  // 超过这个格距视为瞬移（复活 / 重连 / 传送）
-const DISP_MONSTER = '__monster';  // 怪物在 dispPos 里的键；与玩家 id 不会撞
+const DISP_MONSTER = '__monster';  // 怪物显示坐标在 dispPos 里的键前缀；多只怪物用 id 后缀
+const DISP_MON = '__monster:';     // 每只怪物的键名 = DISP_MON + 怪物 id
 const dispPos = Object.create(null);  // id -> { x, y }；每帧清掉已离场 id，不留垃圾
 let dispViewId = null;       // 上一帧借谁的视角；换人观看时相机要 snap
 let dispMapHash = null;      // 换图（新一局）时全部归位
@@ -257,13 +258,14 @@ function publicGame() {
     exitI: A.info ? A.info.exitI : -1,
     exitActive: A.exitActive,
     monsterHomeI: A.info ? A.info.monsterHomeI : -1,
+    monsterHomes: A.info && A.info.monsterHomes ? A.info.monsterHomes.slice() : [],
     spawns: A.info ? A.info.spawns.map(s => ({ x: s.x, y: s.y })) : [],
     abilities: Object.assign({}, A.abilities),
     players: clonePlayers(A.players),
     bots: botRoster.map(b => ({ id: b.id, name: b.name, color: b.color })),
     // 真人名册：座位表 / HUD 队友条 / 能力确认计数的唯一来源（客端据此不再逐对依赖连线）
     roster: net.isHost ? hostRoster() : [],
-    monster: A.monster ? publicMonster(A.monster) : { x: 0, y: 0, st: 'wander', target: null },
+    monsters: A.monsters.length ? A.monsters.map(publicMonster) : [],
     startedAt: A.startedAt, keysDoneAt: A.keysDoneAt, endedAt: A.endedAt, win: A.win,
     stats: Object.assign({}, A.stats),
     review: A.review
@@ -643,7 +645,7 @@ function renderLobby() {
     roomId: net.fullRoomId,
     isHost: net.isHost,
     userCount: ids.length,
-    canStart: net.isHost && ids.length === 4,
+    canStart: net.isHost && ids.length >= 2,
     canAddBot: net.isHost && ids.length < 4,
     canRemoveBot: net.isHost && bots > 0,
     botCount: bots,
@@ -663,25 +665,38 @@ function renderAbility() {
     const p = closedInfo(id);
     if (p && p.closed && p.closedRound === viewGame.roundId) count++;
   });
-  ui.renderAbility({ ability: myAbility(), closed, closedCount: count });
+  ui.renderAbility({ ability: myAbility(), closed, closedCount: count, total: ids.length });
 }
 
 function checkAbilitiesClosed() {
   if (!net.isHost || A.phase !== 'abilities') return;
   const ids = userIds();
-  // 选能力阶段有人离开：位置空出来就永远凑不齐 4 人确认，全队会永久卡在
-  // 能力弹窗上（连「已确认 3/4」都不会再变）。退回大厅并说明原因。
-  if (ids.length !== 4) {
-    A.phase = 'lobby';
-    A.endedAt = 0;
-    lobbyStatus = '有人离开了房间，本局已取消，等人齐再开。';
-    publish();
+  // 选能力阶段有人退出：把座位腾出来继续打，不整局作废。
+  // 原来是直接 A.phase='lobby' 取消本局 —— 一个人网断了就把另外三个人的一局
+  // 白扔，这在本游戏的网络环境下（公共中继 + P2P）太常见了。
+  // 现在按"掉线 = 该玩家退出本局"处理：从权威表里摘掉，剩下的人继续。
+  let dropped = false;
+  Object.keys(A.players).forEach(id => {
+    if (ids.indexOf(id) !== -1) return;
+    dropPlayer(id);
+    dropped = true;
+  });
+  if (dropped) {
+    // 只剩一个人时开局也没意义（没有配合可言），这时才退回大厅。
+    if (Object.keys(A.players).length < 2) {
+      A.phase = 'lobby';
+      A.endedAt = 0;
+      lobbyStatus = '人太少了（至少需要 2 人），本局已取消。';
+      publish();
+      ui.setLobbyStatus(lobbyStatus);
+      return;
+    }
+    lobbyStatus = '有人离开了，剩下的队友继续。';
     ui.setLobbyStatus(lobbyStatus);
-    return;
   }
-  for (let i = 0; i < ids.length; i++) {
-    if (isBotId(ids[i])) continue;                 // 人机不需要关弹窗
-    const p = closedInfo(ids[i]);
+  for (const id of Object.keys(A.players)) {
+    if (isBotId(id)) continue;                     // 人机不需要关弹窗
+    const p = closedInfo(id);
     if (!p || !p.closed || p.closedRound !== A.roundId) return;
   }
   A.phase = 'playing';
@@ -748,6 +763,9 @@ function collectKey(u, cellI) {
       A.exitActive = true;
       A.keysDoneAt = Date.now();
     }
+    // 钥匙进度推进 → 按进度补怪（第 2/3 只）。只在真的加了怪时才多广播一次，
+    // 平时的 90ms publish 里 monsters 数组也会带上，所以不广播也不会丢。
+    if (auth.syncMonsters() > 0) publish();
     emitEvent({ type: 'KEY_PICK', userId: u, real: true, keyIndex: k });
   } else {
     A.fakePicked++;
@@ -799,6 +817,12 @@ function handleEvent(evt) {
       sfx.play(evt.cause === 'monster' ? 'hit_monster' : 'hurt');
       break;
     case 'DEATH': ui.toast(who + ' 倒下了' + (evt.reviveUsed ? '（只能观战）' : '，可抢救')); sfx.play('death'); break;
+    case 'SAY':
+      // 通道确认：谁说的、说了什么。只做一次飘字，不保留聊天记录 ——
+      // 队伍信息本来就该「说完就过」，留个日志反而会挡画面。
+      ui.toast(who + '：' + String(evt.text || ''));
+      sfx.play('click');
+      break;
     case 'REVIVE': ui.toast('抢救成功，' + who + ' 复活'); sfx.play('revive'); break;
     case 'WALL_USE': ui.toast('穿透墙壁，剩余 ' + evt.chargesAfter + ' 次'); sfx.play('wall'); break;
     case 'WIN': sfx.play('win'); break;
@@ -824,6 +848,27 @@ function handleInput(d, ctx) {
   A.lastSeq[u] = d.seq;
   if (d.action === 'move') tryMove(u, d);
   else if (d.action === 'revive') tryRevive(u, d.target);
+  else if (d.action === 'say') trySay(u, d.text);
+}
+
+/* ---------------- 快捷短语 ----------------
+   没有语音也没有聊天框，几个固定短句就够配合用了：
+   「这边有钥匙 / 有假钥匙 / 来救我 / 跟我走 / 小心怪 / 终点集合」。
+   全部走 input 通道：客端 → 房主 → evt 广播，和移动共用一套序号去重，
+   所以既不会乱序也不会重复。房主只做限流和长度截断，内容原样转发。 */
+const SAY_MAX_LEN = 24;
+const SAY_COOLDOWN_MS = 1200;
+const lastSayAt = Object.create(null);   // userId -> 上次发言时间（房主侧限流）
+
+function trySay(u, text) {
+  if (A.phase !== 'playing') return;
+  if (!A.players[u]) return;             // 已经掉线/退场的人不能发言
+  const now = Date.now();
+  if (now - (lastSayAt[u] || 0) < SAY_COOLDOWN_MS) return;   // 连点只算一句
+  const msg = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, SAY_MAX_LEN);
+  if (!msg) return;
+  lastSayAt[u] = now;
+  emitEvent({ type: 'SAY', userId: u, text: msg });
 }
 
 /* ---------------- HUD 与按钮 ---------------- */
@@ -921,8 +966,11 @@ function renderFrame(now) {
   dispViewId = viewId;
   const ids = Object.keys(viewGame.players);
   // 回收离场实体（死亡掉座位 / 断线 / 换身份）：否则 dispPos 会随换人无限增长。
+  const monstersNow = viewGame.monsters || [];
+  const monKeys = Object.create(null);
+  for (let i = 0; i < monstersNow.length; i++) monKeys[DISP_MON + monstersNow[i].id] = 1;
   for (const k in dispPos) {
-    if (k === DISP_MONSTER) { if (!viewGame.monster) delete dispPos[k]; continue; }
+    if (k.indexOf(DISP_MON) === 0) { if (!monKeys[k]) delete dispPos[k]; continue; }
     if (ids.indexOf(k) === -1) delete dispPos[k];
   }
   for (const id of ids) {
@@ -944,10 +992,12 @@ function renderFrame(now) {
   lastAbilityFx = { alive: abilityOn, viewId, distinguish, keyBeacons, exitVision, allyVision };
 
   // 怪物同样缓动：x/y 留权威整数格给 lit/inView 判定，dx/dy 给渲染层画在平滑位置上。
-  let monsterDraw = null;
-  if (viewGame.monster) {
-    const md = easeDisp(DISP_MONSTER, viewGame.monster.x, viewGame.monster.y, dt, snapAll);
-    monsterDraw = { ...viewGame.monster, dx: md.x, dy: md.y };
+  // 多只怪物各用一份显示坐标（键名带怪物 id），互不干扰。
+  const monsterDraw = [];
+  for (let i = 0; i < monstersNow.length; i++) {
+    const mm = monstersNow[i];
+    const md = easeDisp(DISP_MON + mm.id, mm.x, mm.y, dt, snapAll);
+    monsterDraw.push({ ...mm, dx: md.x, dy: md.y });
   }
   renderer.draw({
     grid, sight, mapHash: viewGame.mapHash,
@@ -955,7 +1005,12 @@ function renderFrame(now) {
     viewId,
     players: ids.map(id => {
       const p = viewGame.players[id], d = dispPos[id];
-      return { id, x: p.x, y: p.y, dx: d.x, dy: d.y, color: colorOf(id), alive: p.alive, bot: isBotId(id) };
+      return {
+        id, x: p.x, y: p.y, dx: d.x, dy: d.y, color: colorOf(id),
+        alive: p.alive, bot: isBotId(id),
+        // 只有"还没被救过"的倒下者才对外暴露位置（渲染层据此画同色箭头）
+        reviveUsed: !!p.reviveUsed
+      };
     }),
     keys: viewGame.keys.map((i, k) => ({ i, taken: !!viewGame.taken[k] })),
     fakeIds: revealedFakeIds,
@@ -963,7 +1018,11 @@ function renderFrame(now) {
     keyBeacons,
     exitVision,
     exitI: viewGame.exitI,
-    monster: monsterDraw,
+    // 终点是否已激活：渲染层用它决定画不画那圈金色脉动，
+    // 以及"钥匙集齐后全员指向终点"的箭头。早先漏传这个字段，
+    // 导致集齐钥匙后终点在画面上看起来仍是没开的样子。
+    exitActive: !!viewGame.exitActive,
+    monsters: monsterDraw,
     allyVision,
     now
   });
@@ -1007,10 +1066,18 @@ function predictBump(dir) {
 }
 
 /** 怪物临场感：心跳只在「怪物真的出现在自己视野里」时才响 —— lit 就是可见性真源，
-    隔墙绝不报点，否则等于白送一个全图透视。 */
+    隔墙绝不报点，否则等于白送一个全图透视。多只怪物时按最近的一只算。 */
 function tickDanger(now) {
-  const m = viewGame.monster;
-  const seen = !!(m && lastSight && lastSight.lit && lastSight.lit[idx(m.x, m.y)] && lastViewPos);
+  const ms = viewGame.monsters || [];
+  let m = null, bestD = 1e9;
+  for (let i = 0; i < ms.length; i++) {
+    const c = ms[i];
+    if (!c) continue;
+    if (!(lastSight && lastSight.lit && lastSight.lit[idx(c.x, c.y)])) continue;
+    const d = Math.max(Math.abs(c.x - lastViewPos.x), Math.abs(c.y - lastViewPos.y));
+    if (d < bestD) { bestD = d; m = c; }
+  }
+  const seen = !!(m && lastViewPos);
   // 被盯上：怪物切进追击且目标是我，且我确实看得见它（看得见才响，规则同心跳）
   const chasing = seen && m.st === 'chase' && m.target === selfId;
   if (chasing && !chaseHeard) { chaseHeard = true; sfx.play('chase'); }
@@ -1097,6 +1164,17 @@ function tickBotsHost(now) {
     const hp = A.players[hids[i]];
     if (hp && hp.alive) humans.push({ x: hp.x, y: hp.y });
   }
+  // 人机只躲最近的那只怪物（ctx.monster 是单只契约）：全传会让它在多怪之间
+  // 反复横跳、既逃不动也干不了活。挑最近的即是它真正要躲的威胁。
+  let nearMonster = null, nearD = 1e9;
+  for (let i = 0; i < A.monsters.length; i++) {
+    const mm = A.monsters[i];
+    if (!mm) continue;
+    for (let h = 0; h < alive.length; h++) {
+      const d = Math.abs(mm.x - alive[h].x) + Math.abs(mm.y - alive[h].y);
+      if (d < nearD) { nearD = d; nearMonster = mm; }
+    }
+  }
   const moved = tickBots(alive, {
     grid: A.grid,
     targets: botTargetsHost(),
@@ -1104,7 +1182,7 @@ function tickBotsHost(now) {
     exitActive: A.exitActive,
     playerAtExit: humanAtExit(),
     humans,
-    monster: A.monster ? { x: A.monster.x, y: A.monster.y } : null
+    monster: nearMonster ? { x: nearMonster.x, y: nearMonster.y } : null
   }, now);
   for (let i = 0; i < moved.length; i++) {
     const b = moved[i];
@@ -1126,11 +1204,16 @@ function loop(now) {
         const p = A.players[id];
         return { id, x: p.x, y: p.y, alive: p.alive, invulnUntil: p.invulnUntil };
       });
-      const hits = tickMonster(A.monster, A.grid, plist, Date.now());
-      // ↑ 必须用 Date.now()：怪物要比对 p.invulnUntil，而那个值是 authority.damage()
-      //   用 Date.now() 写进去的。传 rAF 的 now（页面启动毫秒）会让「现在 < 无敌到期」
-      //   恒成立 —— 第一次被撞之后玩家就永久免疫，表现就是怪物贴着却再也咬不动。
-      for (let i = 0; i < hits.length; i++) auth.damage(hits[i].userId, 'monster');
+      // 多只怪物逐只推进（各自持有自己的 BFS 距离场，互不影响）；
+      // 同一帧内多只同时咬到同一个人也没关系 —— damage 有无敌帧兜底。
+      const nowMs = Date.now();
+      for (let mi = 0; mi < A.monsters.length; mi++) {
+        const hits = tickMonster(A.monsters[mi], A.grid, plist, nowMs);
+        // ↑ 必须用 Date.now()：怪物要比对 p.invulnUntil，而那个值是 authority.damage()
+        //   用 Date.now() 写进去的。传 rAF 的 now（页面启动毫秒）会让「现在 < 无敌到期」
+        //   恒成立 —— 第一次被撞之后玩家就永久免疫，表现就是怪物贴着却再也咬不动。
+        for (let i = 0; i < hits.length; i++) auth.damage(hits[i].userId, 'monster');
+      }
       if (now - lastSightTick >= SIGHT_TICK_MS) { lastSightTick = now; tickAbilitySight(); }
       if (now - lastPush >= PUSH_MS) { lastPush = now; publish(); }
       auth.checkEnd();
@@ -1575,6 +1658,13 @@ ui.bind({
         return;
       }
     }
+  },
+  /* 快捷短语：和移动走同一条 input 通道（房主收到后转成 evt 广播）。
+     哪怕自己已经倒下也要能喊「来救我」，所以这里不拦 alive。 */
+  onSay: text => {
+    if (!joined || phase !== 'playing') return;
+    if (!String(text || '').trim()) return;
+    net.sendInput({ roundId: viewGame.roundId, seq: ++inputSeq, action: 'say', text: String(text) });
   },
   onSpec: step => {
     const ids = Object.keys(viewGame.players).filter(id => viewGame.players[id].alive && id !== selfId);

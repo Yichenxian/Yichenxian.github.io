@@ -11,9 +11,9 @@
    不必给每个实体单独算透明度。
    ============================================================ */
 
-import { N, idx, xOf, yOf } from './escape-map.js?v=20261210g';
+import { N, idx, xOf, yOf } from './escape-map.js?v=20261210j';
 import { VIEW, projectEdge, buildVisionMask, fogTargets, approachFog, FOG_FADE_MS }
-  from './escape-fog.js?v=20261210g';
+  from './escape-fog.js?v=20261210j';
 
 export const COLORS = {
   FLOOR_A: '#242b35',
@@ -562,7 +562,14 @@ export function createRenderer(canvas) {
     // 上一帧刚点亮、这一帧才淡出的格子也走记忆层：否则换图的那一帧会整屏"闪白"
 
 
-    const target = fogTargets(visionMask, data.sight, camIX, camIY);
+    /* 雾取样用「显示坐标」的软视野，不是 round 后的整数格。
+       底图和实体都在跟 shx/shy 做亚格平移，只有雾以前按整格取样 —— 每跨一格，
+       边界那一圈格的浓度目标会在一帧里整块翻转，再由 approachFog 追回来，
+       于是走动时黑雾一圈圈地闪。softSight 把周围四格的视野按小数权重混起来，
+       亚格移动就连续反映到浓度上。软视野由 escape-main 每帧算好传进来（它才知道
+       FOG_SIGHT/FOG_PEEK 与显示坐标）；数据没带时（外部调用/单测）退回硬取样。 */
+    const soft = data.softSight || null;
+    const target = fogTargets(visionMask, soft || data.sight, data.camX, data.camY);
     const dt = fogAt ? Math.min(FOG_FADE_MS, Math.max(0, data.now - fogAt)) : FOG_FADE_MS;
     fogAt = data.now;
     approachFog(fogAlpha, target, dt);

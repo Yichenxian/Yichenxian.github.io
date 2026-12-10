@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const V = '?v=20261210g';
+const V = '?v=20261210j';
 const map = await import('../escape-map.js' + V);
 const { createAuthority, INVULN_MS } = await import('../escape-authority.js' + V);
 

@@ -10,8 +10,8 @@
       玩家却要松手、看路、重按，「狭窄迷宫甩不掉」就是这么来的。
    ============================================================ */
 
-import { N, idx, xOf, yOf, bfsDistances, bfsStep, CFG } from './escape-map.js?v=20261210g';
-import { computeSight, MONSTER_SIGHT } from './escape-fog.js?v=20261210g';
+import { N, idx, xOf, yOf, bfsDistances, bfsStep, CFG } from './escape-map.js?v=20261210j';
+import { computeSight, MONSTER_SIGHT } from './escape-fog.js?v=20261210j';
 
 export const AI = {
   ROAM_MS: 470,          // 游荡：约 2.1 格/秒

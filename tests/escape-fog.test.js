@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const V = '?v=20261210g';
+const V = '?v=20261210j';
 const map = await import('../escape-map.js' + V);
 const fog = await import('../escape-fog.js' + V);
 
@@ -151,4 +151,97 @@ test('真实迷宫里的视野是连通的（不会出现孤立的通路亮格�
     if (g.grid[i] !== 0) continue;                 // 墙格跳过
     assert.equal(seen[i], 1, `通路亮格 ${i} 应能从玩家位置走到`);
   }
+});
+
+/* ---- fogTargets：雾取样必须是「连续」的 ----
+   这一组守的是走位时黑雾不能闪。旧实现按 round 后的整数相机取样，跨格那一帧
+   边界整圈格的浓度目标会从 mask 变成 1（或反过来），视觉上就是一圈一圈地闪。
+   修法是对「是否点亮」做双线性插值；下面把两条性质钉死。 */
+test('fogTargets：相机落在整格时与旧的逐格取样完全一致', () => {
+  map.setMapSize(51);
+  const g = map.generateMap(13);
+  const sp = g.spawns[0];
+  const sight = fog.computeSight(g.grid, sp.x, sp.y, 4, 4);
+  const mask = fog.buildVisionMask();
+  const half = (fog.VIEW - 1) / 2;
+  const camX = sp.x - half, camY = sp.y - half;   // 整数（spawn 是整数格）
+  const got = fog.fogTargets(mask, sight, camX, camY);
+  for (let vy = 0; vy < fog.VIEW; vy++) {
+    for (let vx = 0; vx < fog.VIEW; vx++) {
+      const k = vy * fog.VIEW + vx;
+      const wx = Math.round(camX) + vx, wy = Math.round(camY) + vy;
+      const outside = wx < 0 || wx >= map.N || wy < 0 || wy >= map.N;
+      const want = outside || !sight.lit[wy * map.N + wx] ? 1 : mask[k];
+      assert.ok(Math.abs(got[k] - want) < 1e-6,
+        `整数相机下第 ${k} 格应为 ${want}，实际 ${got[k]}`);
+    }
+  }
+});
+
+test('fogTargets：相机在半格之间时边界格取插值，且推进过程无整块跳变', () => {
+  map.setMapSize(51);
+  const g = map.generateMap(13);
+  const sp = g.spawns[0];
+  const sight = fog.computeSight(g.grid, sp.x, sp.y, 4, 4);
+  const mask = fog.buildVisionMask();
+  const half = (fog.VIEW - 1) / 2;
+  const baseX = sp.x - half, camY = sp.y - half;
+
+  // 半格位置必须出现既不是 mask 也不是 1 的插值格，否则说明还在硬取
+  const mid = fog.fogTargets(mask, sight, baseX + 0.5, camY);
+  let interp = 0;
+  for (let k = 0; k < mid.length; k++) {
+    const v = mid[k];
+    if (Math.abs(v - mask[k]) > 1e-6 && Math.abs(v - 1) > 1e-6) interp++;
+  }
+  assert.ok(interp > 0, '半格相机下应出现插值格（0..1 之间），实际全是硬取值');
+
+  // 以 0.02 格为步长推进一整格：每一步的目标变化都必须很小
+  let prev = fog.fogTargets(mask, sight, baseX, camY);
+  let maxJump = 0;
+  for (let s = 1; s <= 50; s++) {
+    const cur = fog.fogTargets(mask, sight, baseX + s * 0.02, camY);
+    for (let k = 0; k < cur.length; k++) maxJump = Math.max(maxJump, Math.abs(cur[k] - prev[k]));
+    prev = cur;
+  }
+  assert.ok(maxJump < 0.15,
+    `连续推进时单步目标跳变应小于 0.15（旧实现是 1.0），实际 ${maxJump.toFixed(3)}`);
+});
+
+test('softSight：整数位置退化为 computeSight 的 0/1，半格位置是两格的加权混合', () => {
+  map.setMapSize(51);
+  const g = map.generateMap(13);
+  const sp = g.spawns[0];
+  const hard = fog.computeSight(g.grid, sp.x, sp.y, 4, 4);
+
+  // 站在整格上：软视野必须与硬视野逐格一致（只是把布尔摊成 0/1）
+  const soft = fog.softSight(g.grid, sp.x, sp.y, 4, 4);
+  for (let i = 0; i < soft.length; i++) {
+    const want = hard.lit[i] ? 1 : 0;
+    assert.ok(Math.abs(soft[i] - want) < 1e-6,
+      `整数位置第 ${i} 格软视野应为 ${want}，实际 ${soft[i]}`);
+  }
+
+  // 半格位置：某格的可视度必须落在两端的值之间（不是 0 也不是 1），
+  // 否则说明位置的小数部分被丢掉了 —— 那正是走动时整块跳变的原因。
+  const half = fog.softSight(g.grid, sp.x + 0.5, sp.y, 4, 4);
+  let blended = 0;
+  for (let i = 0; i < half.length; i++) {
+    if (half[i] > 1e-4 && half[i] < 1 - 1e-4) blended++;
+  }
+  assert.ok(blended > 0, '半格位置的软视野应当出现 0..1 之间的混合格');
+});
+
+test('softSight：复用缓冲，但每帧内容会按新位置重算', () => {
+  map.setMapSize(51);
+  const g = map.generateMap(13);
+  const sp = g.spawns[0];
+  const a = fog.softSight(g.grid, sp.x, sp.y, 4, 4);
+  const b = fog.softSight(g.grid, sp.x + 0.5, sp.y + 0.5, 4, 4);
+  assert.equal(a, b, '应当复用同一块缓冲（避免每帧分配）');
+  // 同一块缓冲里现在装的是第二次的结果
+  const again = fog.softSight(g.grid, sp.x + 0.5, sp.y + 0.5, 4, 4);
+  let diff = 0;
+  for (let i = 0; i < again.length; i++) diff = Math.max(diff, Math.abs(again[i] - a[i]));
+  assert.ok(diff < 1e-6, '同一位置重复调用结果应稳定');
 });

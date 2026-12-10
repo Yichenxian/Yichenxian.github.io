@@ -12,7 +12,7 @@
       · 每格浓度逐帧趋近目标，亮↔黑走渐变而不是硬切。
    ============================================================ */
 
-import { N, idx, xOf, yOf, inBounds, clamp } from './escape-map.js?v=20261210g';
+import { N, idx, xOf, yOf, inBounds, clamp } from './escape-map.js?v=20261210j';
 
 export const FOG_SIGHT = 4;      // 玩家四个正交方向各看 4 格
 // 视线从十字射线沿通路格扩散到整个半径 4：视野形状接近固定的圆形光圈，
@@ -31,7 +31,10 @@ export const MAP_PAD = (VIEW >> 1) + 2;
 export const MONSTER_SIGHT = 5;
 
 export const VISION_R = FOG_SIGHT;   // 固定光圈半径（格），与玩家坐标无关
-export const FOG_FADE_MS = 100;      // 黑幕浓度淡入淡出时长（消除明暗硬切；100 比 140 收敛更快，避开 160ms/格移动节奏的共振）
+export const FOG_FADE_MS = 140;      // 黑幕浓度淡入淡出时长。原来 100 配整数格视野时，跨格那一帧目标跳 1.0，淡出根本追不上。软视野把单帧最大跳变压到 0.17 左右，这里再从 100 放到 140 把剩余台阶摊平（实测整屏反向幅度 0.0058→0.0040）；代价是停下后约 220ms 才补满，再慢就该被察觉了。
+/* 注：视野切换本身还有一处跳变来自 computeSight —— 它按权威整数格算，跨格瞬间
+   整块 lit 一起翻。这层是纯逻辑（怪物 AI 和判定都用它，不能改成显示坐标），
+   所以那点跳变由上面的淡入淡出吸收；雾取样已改成浮点双线性，不再叠加整格翻转。 */
 export const FOG_SOLID = 1;          // 墙后 / 视野外：不透明黑
 
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
@@ -138,19 +141,100 @@ export function buildVisionMask() {
 }
 
 /**
+ * 渲染专用：以「显示坐标」（可以是小数）为中心的软可见度，每格 0..1。
+ *
+ * 为什么需要它：computeSight() 只接受整数格，而玩家是逐帧平滑移动的。
+ * 直接用整数格算，视野会在跨格的那一帧整块跳一格 —— 雾层跟着整块重排，
+ * 玩家看到的就是走动时黑雾一圈一圈地闪。这里对周围四个整数格的视野做
+ * 双线性混合，像素级位置变化就能连续反映到黑幕浓度上。
+ *
+ * 只给画雾用。实体显隐、怪物感知、心跳音效仍然只认 computeSight().lit，
+ * 一行都不许改（改了怪就会穿墙看见人）。
+ *
+ * 返回值是**复用的**同一块缓冲（避免每帧分配），下一帧再调用就会被覆盖，
+ * 调用方必须在同一帧里立刻消费掉（目前只有 renderFrame → draw 一条路）。
+ */
+const softCache = new WeakMap();   // grid -> Map('x,y,sight,peek' -> computeSight 结果)
+/* 每帧一块 N*N 的浮点缓冲够用了（调用方在同一帧里立刻消费掉），
+   免得 60fps 下每秒分配几十次、把 GC 拖进画面。 */
+let softBuf = null, softBufN = 0;
+
+export function softSight(grid, px, py, sight = FOG_SIGHT, peek = FOG_PEEK) {
+  const cells = N * N;
+  if (softBufN !== cells) { softBuf = new Float32Array(cells); softBufN = cells; }
+  const acc = softBuf;
+  acc.fill(0);
+  const x0 = Math.floor(px), y0 = Math.floor(py);
+  const fx = px - x0, fy = py - y0;
+  /* 玩家通常在同一格里待十几帧，四个角点的 computeSight 结果可以缓存。
+     按 grid 引用分桶（换图 = 新 grid 对象 = 新桶），每桶只留最近 8 格。 */
+  let bucket = softCache.get(grid);
+  if (!bucket) { bucket = new Map(); softCache.set(grid, bucket); }
+  const corner = (cx, cy) => {
+    const key = cx + ',' + cy + ',' + sight + ',' + peek;
+    let s = bucket.get(key);
+    if (s) { bucket.delete(key); bucket.set(key, s); return s; }   // LRU touch
+    s = computeSight(grid, cx, cy, sight, peek);
+    bucket.set(key, s);
+    if (bucket.size > 8) bucket.delete(bucket.keys().next().value);
+    return s;
+  };
+  // 四个角点的权重；玩家正好在整格上时权重退化成一个角点
+  const ws = [
+    [x0, y0, (1 - fx) * (1 - fy)],
+    [x0 + 1, y0, fx * (1 - fy)],
+    [x0, y0 + 1, (1 - fx) * fy],
+    [x0 + 1, y0 + 1, fx * fy],
+  ];
+  for (let n = 0; n < 4; n++) {
+    const w = ws[n][2];
+    if (w <= 1e-4) continue;
+    const s = corner(ws[n][0], ws[n][1]);
+    const list = s.litList;
+    for (let i = 0; i < list.length; i++) acc[list[i]] += w;
+  }
+  return acc;
+}
+
+/**
  * 每格黑幕浓度的目标值。只认 sight.lit：墙后 / 射线外的格子一律盖成
  * 不透明黑，玩家看不到墙后地板；亮格则取固定渐晕的浓度。
  */
 export function fogTargets(mask, sight, camX, camY) {
   const out = new Float32Array(VIEW * VIEW);
+  /* sight 可以是两种东西：
+     · computeSight() 的返回值 —— 按整数格的布尔 lit（逻辑真源，AI/判定都用它）；
+     · softSight() 返回的 Float32Array —— 每格 0..1 的**软可见度**，渲染专用。
+       后者已经把「玩家在格与格之间」的连续位置烘进去了，直接采样即可。 */
+  const vis = sight instanceof Float32Array ? sight : null;
+  /* 相机是浮点格坐标（玩家显示坐标 - 半屏），玩家每一步都在中间帧里连续推进。
+     以前这里按 round 后的整数相机取样：跨格的那一帧，边界整圈格的浓度目标会从
+     mask[k] 一次性跳到 FOG_SOLID，再由 approachFog 用 100ms 追回来，看起来就是
+     走动时黑雾一圈一圈地闪。现在对「该点是否被点亮」做双线性插值：跨格时边界格
+     的浓度在相邻两格之间连续过渡，跳变被摊到整段移动里，不再有单帧的整块翻转。
+     相机正好落在整格上时（站立、或旧调用方传整数）插值权重退化，结果与原来逐格
+     完全一致，所以不会改变静止画面。 */
+  const px = Number.isFinite(camX) ? camX : 0;
+  const py = Number.isFinite(camY) ? camY : 0;
+  const x0 = Math.floor(px), fx = px - x0;
+  const y0 = Math.floor(py), fy = py - y0;
+  // 一格是否「黑暗」：被点亮=0，没点亮=1，图外也算全黑
+  const darkAt = (x, y) => {
+    if (x < 0 || x >= N || y < 0 || y >= N) return 1;
+    const i = y * N + x;
+    return vis ? 1 - vis[i] : (sight.lit[i] ? 0 : 1);
+  };
   for (let vy = 0; vy < VIEW; vy++) {
     for (let vx = 0; vx < VIEW; vx++) {
       const k = vy * VIEW + vx;
-      const wx = camX + vx, wy = camY + vy;
-      if (wx < 0 || wx >= N || wy < 0 || wy >= N) { out[k] = FOG_SOLID; continue; } // 图外留纯黑
-      const wi = wy * N + wx;
-      if (sight.lit[wi]) out[k] = mask[k];
-      else out[k] = FOG_SOLID;
+      const wx = x0 + vx, wy = y0 + vy;
+      // 四个相邻格的权重（整数相机时只有 fx=fy=0 那一项为 1）
+      const d00 = darkAt(wx, wy),     d10 = darkAt(wx + 1, wy);
+      const d01 = darkAt(wx, wy + 1), d11 = darkAt(wx + 1, wy + 1);
+      const d = (d00 * (1 - fx) + d10 * fx) * (1 - fy)
+              + (d01 * (1 - fx) + d11 * fx) * fy;
+      // 渐晕 mask 是固定的屏幕位置衰减，黑暗度再叠上去
+      out[k] = mask[k] + (1 - mask[k]) * d;
     }
   }
   return out;

@@ -5,17 +5,17 @@
 
 import {
   N, idx, inBounds, CFG, unpackGrid, hashGrid, setMapSize
-} from './escape-map.js?v=20261210g';
-import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210g';
-import { tickMonster, publicMonster } from './escape-ai.js?v=20261210g';
-import { tickBots } from './escape-bot.js?v=20261210g';
-import { createRenderer } from './escape-render.js?v=20261210g';
-import { createUI } from './escape-ui.js?v=20261210g';
-import { createSfx } from './escape-sfx.js?v=20261210g';
+} from './escape-map.js?v=20261210j';
+import { computeSight, softSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210j';
+import { tickMonster, publicMonster } from './escape-ai.js?v=20261210j';
+import { tickBots } from './escape-bot.js?v=20261210j';
+import { createRenderer } from './escape-render.js?v=20261210j';
+import { createUI } from './escape-ui.js?v=20261210j';
+import { createSfx } from './escape-sfx.js?v=20261210j';
 import {
   createNet, createSoloNet, parseQuery, normalizeRoomId, GAME0
-} from './escape-net.js?v=20261210g';
-import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210g';
+} from './escape-net.js?v=20261210j';
+import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210j';
 
 const STEP_MS = 160;      // 每格间隔（约 6 格/秒）
 /* 广播间隔：publicGame() 每次都要带上整张地图的 base64（约 3.5KB），
@@ -954,6 +954,12 @@ function renderFrame(now) {
   const dvp = dispPos[viewId] || easeDisp(viewId, vp.x, vp.y, dt, snapAll);
   const cam = centerCam(dvp.x, dvp.y);
 
+  /* 渲染专用的软视野：以小数显示坐标为中心，把周围四格的 lit 按权重混起来。
+     逻辑判定（实体显隐、怪物感知、心跳音效）照旧只认上面那份整数格的 sight。
+     为什么必须要它：玩家是逐帧平滑移动的，而 computeSight 只能吃整数格 —— 跨格的
+     那一帧视野会整块挪一格，雾层跟着整块重排，肉眼就是走动时黑雾一圈圈地闪。 */
+  const softFog = softSight(grid, dvp.x, dvp.y, FOG_SIGHT, FOG_PEEK);
+
   // 死后观战：视角借队友的眼睛，但能力是自己的，倒下期间一律不生效，
   // 被抢救复活（alive 重新为 true）后才恢复。别把 myAbility() 直接塞进标记。
   const abilityOn = !!(me && me.alive);
@@ -976,7 +982,7 @@ function renderFrame(now) {
     monsterDraw.push({ ...mm, dx: md.x, dy: md.y });
   }
   renderer.draw({
-    grid, sight, mapHash: viewGame.mapHash,
+    grid, sight, softSight: softFog, mapHash: viewGame.mapHash,
     camX: cam.camX, camY: cam.camY, px: dvp.x, py: dvp.y,
     viewId,
     players: ids.map(id => {

@@ -5,17 +5,17 @@
 
 import {
   N, idx, inBounds, CFG, unpackGrid, hashGrid, setMapSize
-} from './escape-map.js?v=20261210f';
-import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210f';
-import { tickMonster, publicMonster } from './escape-ai.js?v=20261210f';
-import { tickBots } from './escape-bot.js?v=20261210f';
-import { createRenderer } from './escape-render.js?v=20261210f';
-import { createUI } from './escape-ui.js?v=20261210f';
-import { createSfx } from './escape-sfx.js?v=20261210f';
+} from './escape-map.js?v=20261210g';
+import { computeSight, centerCam, FOG_SIGHT, FOG_PEEK } from './escape-fog.js?v=20261210g';
+import { tickMonster, publicMonster } from './escape-ai.js?v=20261210g';
+import { tickBots } from './escape-bot.js?v=20261210g';
+import { createRenderer } from './escape-render.js?v=20261210g';
+import { createUI } from './escape-ui.js?v=20261210g';
+import { createSfx } from './escape-sfx.js?v=20261210g';
 import {
   createNet, createSoloNet, parseQuery, normalizeRoomId, GAME0
-} from './escape-net.js?v=20261210f';
-import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210f';
+} from './escape-net.js?v=20261210g';
+import { createAuthority, INVULN_MS } from './escape-authority.js?v=20261210g';
 
 const STEP_MS = 160;      // 每格间隔（约 6 格/秒）
 /* 广播间隔：publicGame() 每次都要带上整张地图的 base64（约 3.5KB），
@@ -817,12 +817,6 @@ function handleEvent(evt) {
       sfx.play(evt.cause === 'monster' ? 'hit_monster' : 'hurt');
       break;
     case 'DEATH': ui.toast(who + ' 倒下了' + (evt.reviveUsed ? '（只能观战）' : '，可抢救')); sfx.play('death'); break;
-    case 'SAY':
-      // 通道确认：谁说的、说了什么。只做一次飘字，不保留聊天记录 ——
-      // 队伍信息本来就该「说完就过」，留个日志反而会挡画面。
-      ui.toast(who + '：' + String(evt.text || ''));
-      sfx.play('click');
-      break;
     case 'REVIVE': ui.toast('抢救成功，' + who + ' 复活'); sfx.play('revive'); break;
     case 'WALL_USE': ui.toast('穿透墙壁，剩余 ' + evt.chargesAfter + ' 次'); sfx.play('wall'); break;
     case 'WIN': sfx.play('win'); break;
@@ -848,27 +842,6 @@ function handleInput(d, ctx) {
   A.lastSeq[u] = d.seq;
   if (d.action === 'move') tryMove(u, d);
   else if (d.action === 'revive') tryRevive(u, d.target);
-  else if (d.action === 'say') trySay(u, d.text);
-}
-
-/* ---------------- 快捷短语 ----------------
-   没有语音也没有聊天框，几个固定短句就够配合用了：
-   「这边有钥匙 / 有假钥匙 / 来救我 / 跟我走 / 小心怪 / 终点集合」。
-   全部走 input 通道：客端 → 房主 → evt 广播，和移动共用一套序号去重，
-   所以既不会乱序也不会重复。房主只做限流和长度截断，内容原样转发。 */
-const SAY_MAX_LEN = 24;
-const SAY_COOLDOWN_MS = 1200;
-const lastSayAt = Object.create(null);   // userId -> 上次发言时间（房主侧限流）
-
-function trySay(u, text) {
-  if (A.phase !== 'playing') return;
-  if (!A.players[u]) return;             // 已经掉线/退场的人不能发言
-  const now = Date.now();
-  if (now - (lastSayAt[u] || 0) < SAY_COOLDOWN_MS) return;   // 连点只算一句
-  const msg = String(text == null ? '' : text).replace(/\s+/g, ' ').trim().slice(0, SAY_MAX_LEN);
-  if (!msg) return;
-  lastSayAt[u] = now;
-  emitEvent({ type: 'SAY', userId: u, text: msg });
 }
 
 /* ---------------- HUD 与按钮 ---------------- */
@@ -989,7 +962,7 @@ function renderFrame(now) {
   const keyBeacons = ability === 1;
   // 能力③「感知怪踪」：怪物的位置本来就只在视野内可见，这条能力把它变成
   // 全图信息 —— 画面外给暗红箭头，画面内被雾遮住给暗红微光点。它和①④一样
-  // 属于「信息域」能力，信息本身要靠快捷短语传出去（「小心怪」因此第一次有内容）。
+  // 属于「信息域」能力：看到的人自己躲开，并靠走位/喊话把危险带出去。
   const monsterVision = ability === 3;
   const allyVision = ability === 4;
   lastAbilityFx = { alive: abilityOn, viewId, distinguish, keyBeacons, monsterVision, allyVision };
@@ -1661,13 +1634,6 @@ ui.bind({
         return;
       }
     }
-  },
-  /* 快捷短语：和移动走同一条 input 通道（房主收到后转成 evt 广播）。
-     哪怕自己已经倒下也要能喊「来救我」，所以这里不拦 alive。 */
-  onSay: text => {
-    if (!joined || phase !== 'playing') return;
-    if (!String(text || '').trim()) return;
-    net.sendInput({ roundId: viewGame.roundId, seq: ++inputSeq, action: 'say', text: String(text) });
   },
   onSpec: step => {
     const ids = Object.keys(viewGame.players).filter(id => viewGame.players[id].alive && id !== selfId);

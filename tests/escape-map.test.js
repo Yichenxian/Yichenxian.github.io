@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const V = '?v=20261210f';
+const V = '?v=20261210g';
 const map = await import('../escape-map.js' + V);
 
 test('keyMaxFor 在 51 边是 12，随边长线性放大', () => {

@@ -10,7 +10,7 @@ export const PALETTE = [
 export const ABILITY_INFO = {
   1: { name: '透视钥匙', desc: '能看到所有钥匙在迷宫中的位置（含迷雾之外）。假钥匙混在其中，靠队友沟通分辨。' },
   2: { name: '辨别真假', desc: '你看到的假钥匙会泛红光并带骷髅标记，可以直接绕开它们。' },
-  3: { name: '感知怪踪', desc: '你能透过迷雾看到所有怪物的位置（含迷雾之外）。用「小心怪」告诉大家它从哪来。' },
+  3: { name: '感知怪踪', desc: '你能透过迷雾看到所有怪物的位置（含迷雾之外），提前避让或提醒队友绕路。' },
   4: { name: '透视队友', desc: '能透过迷雾看到所有队友的位置（含迷雾之外），落单时也能找到人。' }
 };
 
@@ -66,7 +66,6 @@ export function createUI() {
     hudTimer: $('hudTimer'), hudRoom: $('hudRoom'), hudTeam: $('hudTeam'),
     btnWall: $('btnWall'), btnRevive: $('btnRevive'), btnSpecPrev: $('btnSpecPrev'), btnSpecNext: $('btnSpecNext'),
     btnKb: $('btnKb'), kbLabel: $('kbLabel'), pad: $('pad'), toast: $('toast'),
-    sayRow: $('sayRow'), sayBtns: document.querySelectorAll('#sayRow [data-say]'),
     toolbar: $('toolbar'), btnBackRoomTop: $('btnBackRoomTop'),
     sideCard: $('sideCard'), scMeta: $('scMeta'), scTeam: $('scTeam'),
     scKeys: $('scKeys'), scBar: $('scBar'), scHint: $('scHint'),
@@ -172,15 +171,6 @@ export function createUI() {
       // 极矮视口键盘可能超出视口，展开时允许 .wrap 内部滚动到底
       document.body.classList.toggle('pad-open', show);
     });
-    /* 快捷短语：按钮上的文字就是发出去的内容，不另开输入框。
-       死亡观战时也允许发（队友正需要「来救我」这类信息）。 */
-    if (els.sayBtns && els.sayBtns.length) {
-      els.sayBtns.forEach(b => {
-        b.addEventListener('click', () => {
-          if (handlers.onSay) handlers.onSay(b.getAttribute('data-say') || '');
-        });
-      });
-    }
   }
 
   function showOnly(name) {
@@ -191,8 +181,6 @@ export function createUI() {
     els.startView.hidden = name !== 'intro';
     els.lobbyView.hidden = name !== 'lobby';
     els.hud.classList.toggle('show', name === 'playing');
-    // 快捷短语只在对局里有意义：房间里发「来救我」没人看得懂
-    if (els.sayRow) els.sayRow.hidden = name !== 'playing';
     // 侧栏信息卡同理：只在对局里、且只在横向布局显示（CSS 媒体查询兜底）
     if (els.sideCard) els.sideCard.hidden = name !== 'playing';
   }

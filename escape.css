@@ -356,25 +356,6 @@ body.landscape .side { width: min(34vw, 260px); }
 .btn.small { padding: 7px 11px; font-size: 12px; }
 .btn.tiny { padding: 5px 9px; font-size: 11px; }
 
-/* ===== 快捷短语 =====
-   没有语音、没有聊天框，三到六句固定话就能撑起配合。
-   一排小胶囊，和 .action-row 同一套观感，但允许换行、字更小——
-   它经常是侧栏里最宽的一行，不能把 .side 撑破。 */
-.say-row {
-  position: relative; z-index: 6;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
-  gap: 5px; width: 100%;
-}
-.say-row[hidden] { display: none; }
-.btn.say {
-  padding: 5px 9px; font-size: 11px; font-weight: 600; letter-spacing: .02em;
-  color: #ffd7dc; background: rgba(255, 255, 255, .045);
-  border-color: rgba(224, 49, 49, .24);
-  /* 触屏长按会触发选中/放大，短语按钮点起来很轻，必须挡掉 */
-  -webkit-user-select: none; user-select: none;
-}
-.btn.say:active { background: rgba(224, 49, 49, .22); border-color: rgba(224, 49, 49, .55); }
-
 /* ===== 虚拟方向键：绝对定位浮层，绝不进 flex 流 =====
    在 .side 下方展开（top:calc(100% - 18px) 覆盖 .foot 的占位区），
    不占流、不调 fit()、画面尺寸不变，也绝不盖住 .action-row 里的「呼出虚拟按钮」。

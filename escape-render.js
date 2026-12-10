@@ -11,9 +11,9 @@
    不必给每个实体单独算透明度。
    ============================================================ */
 
-import { N, idx, xOf, yOf } from './escape-map.js?v=20261210f';
+import { N, idx, xOf, yOf } from './escape-map.js?v=20261210g';
 import { VIEW, projectEdge, buildVisionMask, fogTargets, approachFog, FOG_FADE_MS }
-  from './escape-fog.js?v=20261210f';
+  from './escape-fog.js?v=20261210g';
 
 export const COLORS = {
   FLOOR_A: '#242b35',

@@ -1,0 +1,21 @@
+import { N, generateMap, setMapSize } from '../escape-map.js?v=20261210i';
+import { computeSight } from '../escape-fog.js?v=20261210i';
+setMapSize(51);
+const g = generateMap(13);
+const sp = g.spawns[0];
+// 预热
+for (let i = 0; i < 200; i++) computeSight(g.grid, sp.x, sp.y, 4, 4);
+const t0 = process.hrtime.bigint();
+const K = 5000;
+for (let i = 0; i < K; i++) computeSight(g.grid, sp.x + (i % 7), sp.y, 4, 4);
+const t1 = process.hrtime.bigint();
+const us = Number(t1 - t0) / 1000 / K;
+console.log('computeSight 单次 ' + us.toFixed(3) + ' µs');
+setMapSize(101);
+const g2 = generateMap(13);
+const sp2 = g2.spawns[0];
+const t2 = process.hrtime.bigint();
+for (let i = 0; i < K; i++) computeSight(g2.grid, sp2.x + (i % 7), sp2.y, 4, 4);
+const t3 = process.hrtime.bigint();
+console.log('101×101 图 computeSight 单次 ' + (Number(t3 - t2) / 1000 / K).toFixed(3) + ' µs');
+console.log('60fps 一帧预算 16667 µs → 4 次算 ' + (us * 4).toFixed(1) + ' µs');
